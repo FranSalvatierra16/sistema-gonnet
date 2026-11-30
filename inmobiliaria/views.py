@@ -5978,6 +5978,21 @@ def _sanitize_internal_next_path(raw_next):
 def reserva_eliminar(request, reserva_id):
     reserva = get_object_or_404(Reserva, pk=reserva_id)
 
+    if _nivel_usuario_request(request) < 4:
+        messages.error(
+            request,
+            'Sin permiso para eliminar operaciones. Solo administración (nivel 4 o más).',
+        )
+        next_url = _sanitize_internal_next_path(
+            request.POST.get('next') if request.method == 'POST' else request.GET.get('next')
+        )
+        if next_url:
+            return redirect(next_url)
+        prop_id = getattr(reserva, 'propiedad_id', None)
+        if prop_id:
+            return redirect('inmobiliaria:detalle_propiedad', propiedad_id=prop_id)
+        return redirect('inmobiliaria:reservas')
+
     if request.method == "POST":
         next_url = _sanitize_internal_next_path(request.POST.get('next'))
         desde_historial_inquilino = (
@@ -11670,9 +11685,15 @@ def editar_historial_reserva(request):
     Solo se modifican las fechas; el precio y la info de la reserva no cambian.
     Si se acorta el rango (ej: de 15-17 a 15-16), los días liberados (ej: 17) pasan a estar
     disponibles y la propiedad sale en búsqueda para esas fechas.
+    Solo nivel ≥ 4 / superuser.
     """
     from datetime import timedelta
     try:
+        if _nivel_usuario_request(request) < 4:
+            return JsonResponse(
+                {'success': False, 'error': 'Sin permiso para editar fechas de la reserva.'},
+                status=403,
+            )
         historial_id = request.POST.get('historial_id')
         fecha_inicio_str = request.POST.get('fecha_inicio')
         fecha_fin_str = request.POST.get('fecha_fin')

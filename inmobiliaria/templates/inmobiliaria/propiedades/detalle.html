@@ -1502,7 +1502,6 @@
                                                 title="Ver monto de la operación">
                                             <i class="fas fa-dollar-sign"></i> Ver Monto
                                         </button>
-                                        {% endif %}
                                         <button type="button" 
                                                 class="btn btn-warning btn-sm editar-historial-reserva"
                                                 data-historial-id="{{ historial.id }}"
@@ -1532,6 +1531,7 @@
                                                 <i class="fas fa-trash"></i> Eliminar operación
                                             </button>
                                         </form>
+                                        {% endif %}
                                     {% elif historial.es_invierno or historial.es_contrato_largo %}
                                         <a href="{% url 'inmobiliaria:detalle_contrato' historial.contrato.id %}" class="btn btn-outline-info btn-sm" title="Ver contrato" target="_blank">
                                             <i class="fas fa-file-contract"></i> Ver contrato
