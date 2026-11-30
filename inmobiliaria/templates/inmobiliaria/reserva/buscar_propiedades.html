@@ -6088,7 +6088,8 @@ function consultarReserva(reservaId) {
             if (data.success) {
                 const reserva = data.reserva;
                 const cliente = reserva.cliente || {};
-                const vendedor = reserva.vendedor || {};
+                const productor = reserva.productor || reserva.vendedor || {};
+                const nombreProductor = productor.nombre_completo || '';
                 
                 document.getElementById('modalInfoReservaBody').innerHTML = `
                     <div class="card">
@@ -6099,8 +6100,11 @@ function consultarReserva(reservaId) {
                             <p><strong>Estado:</strong> <span class="badge bg-warning">${reserva.estado || 'N/A'}</span></p>
                             <p><strong>Fecha Inicio:</strong> ${reserva.fecha_inicio || 'N/A'}</p>
                             <p><strong>Fecha Fin:</strong> ${reserva.fecha_fin || 'N/A'}</p>
+                            <p><strong>Fecha de creación:</strong> ${reserva.fecha_creacion || 'N/A'}</p>
                             <p><strong>Precio Total:</strong> ${reserva.precio_total || 'N/A'}</p>
-                            ${vendedor.nombre_completo ? `<p><strong>Vendedor:</strong> <span class="badge bg-info">${vendedor.nombre_completo}</span></p>` : ''}
+                            <p><strong>Productor:</strong> ${nombreProductor
+                                ? `<span class="badge bg-info">${nombreProductor}</span>`
+                                : '<span class="text-muted">Sin productor asignado</span>'}</p>
                             <hr>
                             <h6 class="card-title"><i class="fas fa-user"></i> Información de Contacto</h6>
                             <hr>

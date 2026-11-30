@@ -6377,7 +6377,13 @@ def obtener_info_reserva(request, reserva_id):
     API endpoint para obtener información básica de una reserva (cliente y celular)
     """
     try:
-        reserva = get_object_or_404(Reserva, id=reserva_id, sucursal=request.user.sucursal)
+        from django.utils import timezone as dj_tz
+
+        reserva = get_object_or_404(
+            Reserva.objects.select_related('cliente', 'vendedor'),
+            id=reserva_id,
+            sucursal=request.user.sucursal,
+        )
         
         cliente_data = {}
         if reserva.cliente:
@@ -6398,7 +6404,7 @@ def obtener_info_reserva(request, reserva_id):
         elif hasattr(reserva, 'get_estado_display'):
             estado_display = reserva.get_estado_display()
         
-        # Información del vendedor
+        # Productor = vendedor de la reserva
         vendedor_data = {}
         if reserva.vendedor:
             vendedor_data = {
@@ -6407,6 +6413,19 @@ def obtener_info_reserva(request, reserva_id):
                 'apellido': reserva.vendedor.apellido or '',
                 'nombre_completo': formato_apellido_nombre(reserva.vendedor) or 'N/A'
             }
+
+        fecha_creacion_txt = ''
+        fc = getattr(reserva, 'fecha_creacion', None)
+        if fc:
+            try:
+                if dj_tz.is_aware(fc):
+                    fc = dj_tz.localtime(fc)
+            except Exception:
+                pass
+            try:
+                fecha_creacion_txt = fc.strftime('%d/%m/%Y %H:%M')
+            except Exception:
+                fecha_creacion_txt = str(fc)
         
         # Precio solo para administración (nivel ≥ 4) / superuser.
         precio_total_txt = 'N/A'
@@ -6419,9 +6438,11 @@ def obtener_info_reserva(request, reserva_id):
             'estado': estado_display,
             'fecha_inicio': reserva.fecha_inicio.strftime('%d/%m/%Y') if reserva.fecha_inicio else '',
             'fecha_fin': reserva.fecha_fin.strftime('%d/%m/%Y') if reserva.fecha_fin else '',
+            'fecha_creacion': fecha_creacion_txt,
             'precio_total': precio_total_txt,
             'cliente': cliente_data,
-            'vendedor': vendedor_data
+            'vendedor': vendedor_data,
+            'productor': vendedor_data,
         }
         
         return JsonResponse({
