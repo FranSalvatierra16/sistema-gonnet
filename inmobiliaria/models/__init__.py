@@ -9,6 +9,7 @@ from .contrato import (
     ContratoInquilino,
     CuotaMensual,
     ObservacionCobroInquilino,
+    ObservacionCobroPago,
     clasificar_estado_cobro_contrato,
 )
 from .recibo import Recibo
@@ -53,6 +54,7 @@ __all__ = [
     'ContratoInquilino',
     'CuotaMensual',
     'ObservacionCobroInquilino',
+    'ObservacionCobroPago',
     'clasificar_estado_cobro_contrato',
     'Recibo',
     'ComisionVendedor',

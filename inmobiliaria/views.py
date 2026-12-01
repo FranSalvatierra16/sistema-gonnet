@@ -9594,6 +9594,34 @@ def ver_recibo_movimiento(request, movimiento_id):
             # Obtener información de la sucursal
             sucursal = request.user.sucursal if hasattr(request.user, 'sucursal') and request.user.sucursal else None
             
+            # Botón liquidar al propietario desde este recibo (por día).
+            ctx_liq_recibo = {}
+            if (
+                movimiento
+                and getattr(movimiento, 'tipo', None) == TipoMovimientoCajaEnum.INGRESO
+            ):
+                try:
+                    from inmobiliaria.liquidacion_operacion import saldo_liquidacion_reserva
+
+                    sal = saldo_liquidacion_reserva(reserva)
+                    if not sal.get('completa') and sal.get('pendiente', 0) > 0:
+                        ctx_liq_recibo = {
+                            'url_liquidar_desde_recibo': (
+                                reverse(
+                                    'inmobiliaria:crear_liquidacion_reserva',
+                                    args=[reserva.id],
+                                )
+                                + f'?movimiento={movimiento.id}'
+                            ),
+                            'liquidar_recibo_monto': sal['pendiente'],
+                            'liquidar_recibo_es_a_cuenta': bool(sal.get('tiene_liquidaciones')),
+                        }
+                except Exception:
+                    logger.exception(
+                        'ver_recibo_movimiento: no se pudo armar botón liquidar reserva=%s',
+                        reserva.id,
+                    )
+
             # Usar el nuevo template de recibo
             return render(request, 'inmobiliaria/reserva/recibo.html', {
                 'reserva': reserva_formateada,
@@ -9630,6 +9658,7 @@ def ver_recibo_movimiento(request, movimiento_id):
                 **_contexto_boton_volver_recibo(request),
                 **_contexto_botones_recibo_reserva(request, reserva.id),
                 **_contexto_editar_forma_pago_recibo(request, movimiento),
+                **ctx_liq_recibo,
             })
         
         # Si no hay reserva, usar el template original
@@ -25788,7 +25817,11 @@ def procesar_pago_cuota_operacion(request, cuota_id):
                 egreso_ids_cobrar, movimiento, request.user.sucursal
             )
             _marcar_observaciones_inquilino_cobradas(
-                obs_ids_cobrar, movimiento, contrato, importes_por_obs=importes_obs
+                obs_ids_cobrar,
+                movimiento,
+                contrato,
+                cuota=cuota,
+                importes_por_obs=importes_obs,
             )
 
             if cuotas_objetivo_map:
@@ -31398,15 +31431,23 @@ def crear_liquidacion(request, reserva_id=None, contrato_id=None):
             ).first()
         )
         if movimiento_cobro:
-            datos_cobro = _datos_liquidacion_desde_movimiento_cobro(
-                movimiento_cobro, request.user.sucursal
-            )
-            if datos_cobro.get('ok') and datos_cobro.get('contrato'):
-                contrato = datos_cobro['contrato']
-                operacion_buscar_inicial = contrato.id
-                cuotas_inicial = [str(x) for x in datos_cobro['cuota_ids']]
-            elif datos_cobro and datos_cobro.get('error'):
-                messages.warning(request, datos_cobro['error'])
+            # Solo intentar datos de contrato si no venimos ya con una reserva.
+            if not reserva:
+                datos_cobro = _datos_liquidacion_desde_movimiento_cobro(
+                    movimiento_cobro, request.user.sucursal
+                )
+                if datos_cobro.get('ok') and datos_cobro.get('contrato'):
+                    contrato = datos_cobro['contrato']
+                    operacion_buscar_inicial = contrato.id
+                    cuotas_inicial = [str(x) for x in datos_cobro['cuota_ids']]
+                elif datos_cobro and datos_cobro.get('error'):
+                    messages.warning(request, datos_cobro['error'])
+            else:
+                datos_cobro = {
+                    'ok': True,
+                    'desde_reserva': True,
+                    'fecha_cobranza': _fecha_cobranza_movimiento(movimiento_cobro),
+                }
 
     context = {
         'reserva': reserva,
@@ -31460,6 +31501,21 @@ def crear_liquidacion(request, reserva_id=None, contrato_id=None):
                 context['monto_propietario_inicial'] = format_monto_argentino(reserva.liq_monto_propietario)
             if reserva.liq_monto_inmobiliaria is not None:
                 context['monto_inmobiliaria_inicial'] = format_monto_argentino(reserva.liq_monto_inmobiliaria)
+        # Desde recibo: fecha = cobro; monto = pendiente a liquidar (no de más).
+        if movimiento_cobro and datos_cobro and datos_cobro.get('ok'):
+            fc = datos_cobro.get('fecha_cobranza') or _fecha_cobranza_movimiento(movimiento_cobro)
+            if fc:
+                context['fecha_desde'] = fc
+                context['fecha_hasta'] = fc
+            context['liquidacion_desde_recibo'] = True
+            if not saldo_liq['completa'] and saldo_liq['pendiente'] > 0:
+                context['monto_propietario_inicial'] = format_monto_argentino(saldo_liq['pendiente'])
+            context['aviso_desde_recibo'] = (
+                f'Liquidación desde recibo de cobranza #{movimiento_cobro.id}. '
+                f'Se precompleta con el pendiente al propietario'
+                f'{" (a cuenta)" if saldo_liq["tiene_liquidaciones"] else ""}. '
+                f'Podés ajustar el monto si corresponde.'
+            )
     elif contrato:
         context['propiedad'] = contrato.propiedad
         context['fecha_desde'] = contrato.fecha_inicio
@@ -33561,9 +33617,10 @@ def _marcar_observaciones_inquilino_cobradas(
 ):
     """
     Aplica cobro (total o a cuenta) a observaciones pendientes.
-    Crea GastoPropietario por el importe efectivamente cobrado en este recibo.
+    Crea GastoPropietario por el importe efectivamente cobrado en este recibo
+    y registra el pago en ObservacionCobroPago (fecha, recibo, cuota).
     """
-    from inmobiliaria.models import ObservacionCobroInquilino
+    from inmobiliaria.models import ObservacionCobroInquilino, ObservacionCobroPago
 
     if not obs_ids or not movimiento_ingreso or not contrato:
         return 0
@@ -33597,6 +33654,18 @@ def _marcar_observaciones_inquilino_cobradas(
             continue
         if aplicado <= 0:
             continue
+        try:
+            ObservacionCobroPago.objects.create(
+                observacion=obs,
+                movimiento=movimiento_ingreso,
+                cuota=cuota,
+                monto=aplicado,
+                fecha=getattr(movimiento_ingreso, 'fecha', None) or timezone.now(),
+            )
+        except Exception:
+            logger.exception(
+                'Falló registrar ObservacionCobroPago para observación #%s', obs.id
+            )
         try:
             _crear_gasto_propietario_desde_observacion_cobrada(
                 obs,
@@ -37126,34 +37195,31 @@ def _pagar_liquidaciones_en_caja(request, liquidaciones):
         monto_dolares if es_usd else (monto_efectivo + monto_cheque + monto_tarjeta + monto_deposito)
     ).quantize(Decimal('0.01'))
 
-    # Fecha del egreso: preferir la del recibo de cobranza vinculado (mes cobrado).
+    # Fecha del egreso = fecha de la liquidación (período/parte o creación),
+    # no la del recibo de cobro al inquilino.
     fecha_egreso = timezone.now()
-    mov_cobro_ids = []
+    fechas_liq = []
     for liq in liquidaciones:
-        for op in getattr(liq, 'operaciones_incluidas', None) or []:
-            if not isinstance(op, dict):
-                continue
-            raw_mc = op.get('movimiento_cobro_id')
-            if raw_mc is None:
-                continue
+        fd = getattr(liq, 'fecha_desde', None)
+        if fd:
+            fechas_liq.append(fd)
+            continue
+        fc_liq = getattr(liq, 'fecha_creacion', None)
+        if fc_liq:
             try:
-                mov_cobro_ids.append(int(raw_mc))
-            except (TypeError, ValueError):
-                pass
-    if mov_cobro_ids:
-        mov_cobro = (
-            MovimientoCaja.objects.filter(id__in=mov_cobro_ids)
-            .order_by('fecha', 'id')
-            .first()
-        )
-        fc = _fecha_cobranza_movimiento(mov_cobro) if mov_cobro else None
-        if fc:
-            try:
-                ahora = timezone.localtime(timezone.now())
-                naive = datetime.combine(fc, ahora.time().replace(microsecond=0))
-                fecha_egreso = timezone.make_aware(naive, timezone.get_current_timezone())
+                if timezone.is_aware(fc_liq):
+                    fechas_liq.append(timezone.localtime(fc_liq).date())
+                else:
+                    fechas_liq.append(fc_liq.date() if hasattr(fc_liq, 'date') else fc_liq)
             except Exception:
-                fecha_egreso = timezone.now()
+                pass
+    if fechas_liq:
+        try:
+            ahora = timezone.localtime(timezone.now())
+            naive = datetime.combine(min(fechas_liq), ahora.time().replace(microsecond=0))
+            fecha_egreso = timezone.make_aware(naive, timezone.get_current_timezone())
+        except Exception:
+            fecha_egreso = timezone.now()
 
     movimiento = MovimientoCaja.objects.create(
         fecha=fecha_egreso,

@@ -495,6 +495,13 @@
 
     {% include 'inmobiliaria/caja/_boton_editar_forma_pago.html' %}
 
+    {% if url_liquidar_desde_recibo %}
+    <a href="{{ url_liquidar_desde_recibo }}" class="btn btn-warning" title="Liquidar al propietario lo cobrado en este recibo">
+        <i class="fas fa-hand-holding-usd me-2"></i>
+        {% if liquidar_recibo_es_a_cuenta %}Liquidar a cuenta al propietario{% else %}Liquidar al propietario{% endif %}
+    </a>
+    {% endif %}
+
     {% if muestra_siguiente_caratula and url_siguiente %}
     <a href="{{ url_siguiente }}" class="btn btn-success" target="_blank" rel="noopener">
         <i class="fas fa-file-alt me-2"></i>Imprimir carátula

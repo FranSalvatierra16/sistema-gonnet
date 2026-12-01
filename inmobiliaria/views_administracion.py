@@ -177,8 +177,10 @@ def administracion_listado_operaciones(request):
         _aware_day_end_exclusive,
         _aware_day_start,
         _fecha_operacion_reserva,
+        _fecha_operacion_contrato,
         _instante_operacion_contrato,
         _instante_operacion_reserva,
+        _mapa_primer_cobro_contratos,
         _mapa_primer_cobro_reservas,
     )
 
@@ -237,16 +239,26 @@ def administracion_listado_operaciones(request):
                 fecha_creacion__gte=_aware_day_start(dr_desde),
                 fecha_creacion__lt=_aware_day_end_exclusive(dr_hasta),
             )
+            # Ampliar contratos: fecha_operacion o creación; se afina por cobro abajo.
             contratos_qs = contratos_qs.filter(
-                fecha_operacion__gte=dr_desde,
-                fecha_operacion__lte=dr_hasta,
+                Q(fecha_operacion__gte=dr_desde, fecha_operacion__lte=dr_hasta)
+                | Q(
+                    fecha_creacion__gte=_aware_day_start(dr_desde),
+                    fecha_creacion__lt=_aware_day_end_exclusive(dr_hasta),
+                )
             )
         elif dr_desde:
             q_fecha |= Q(fecha_creacion__gte=_aware_day_start(dr_desde))
-            contratos_qs = contratos_qs.filter(fecha_operacion__gte=dr_desde)
+            contratos_qs = contratos_qs.filter(
+                Q(fecha_operacion__gte=dr_desde)
+                | Q(fecha_creacion__gte=_aware_day_start(dr_desde))
+            )
         elif dr_hasta:
             q_fecha |= Q(fecha_creacion__lt=_aware_day_end_exclusive(dr_hasta))
-            contratos_qs = contratos_qs.filter(fecha_operacion__lte=dr_hasta)
+            contratos_qs = contratos_qs.filter(
+                Q(fecha_operacion__lte=dr_hasta)
+                | Q(fecha_creacion__lt=_aware_day_end_exclusive(dr_hasta))
+            )
         reservas_qs = reservas_qs.filter(q_fecha)
 
     if q:
@@ -285,6 +297,13 @@ def administracion_listado_operaciones(request):
     for r in reservas_list:
         r._fecha_primer_cobro = cobros_por_reserva.get(int(r.id))
 
+    contratos_list = list(contratos_qs)
+    cobros_por_contrato = _mapa_primer_cobro_contratos(
+        [c.id for c in contratos_list], sucursal=sucursal
+    )
+    for c in contratos_list:
+        c._fecha_primer_cobro = cobros_por_contrato.get(int(c.id))
+
     # Quedarse solo con las cuya Fecha op. real cae en el rango (igual que Carátulas).
     if not periodo_completo and (dr_desde or dr_hasta):
         filtradas = []
@@ -298,6 +317,18 @@ def administracion_listado_operaciones(request):
                 continue
             filtradas.append(r)
         reservas_list = filtradas
+
+        filtradas_c = []
+        for c in contratos_list:
+            fop = _fecha_operacion_contrato(c, c._fecha_primer_cobro)
+            if not fop:
+                continue
+            if dr_desde and fop < dr_desde:
+                continue
+            if dr_hasta and fop > dr_hasta:
+                continue
+            filtradas_c.append(c)
+        contratos_list = filtradas_c
 
     filas = []
     conteos = defaultdict(int)
@@ -327,13 +358,15 @@ def administracion_listado_operaciones(request):
             'sort': instante,
         })
 
-    for contrato in contratos_qs.iterator(chunk_size=200):
+    for contrato in contratos_list:
         cat = _categoria_contrato(contrato)
         conteos[cat] += 1
         if not _coincide_tipo_filtro(cat, tipo_filtro):
             continue
         prop = contrato.propiedad
-        instante = _instante_operacion_contrato(contrato)
+        instante = _instante_operacion_contrato(
+            contrato, getattr(contrato, '_fecha_primer_cobro', None)
+        )
         filas.append({
             'kind': 'contrato',
             'pk': contrato.id,

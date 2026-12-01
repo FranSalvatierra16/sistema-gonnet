@@ -4111,8 +4111,87 @@ def _instante_operacion_reserva(reserva, primer_cobro_dt=None):
     return timezone.localtime(timezone.now())
 
 
-def _instante_operacion_contrato(contrato):
-    """Momento de alta en sistema; desempate por fecha_operacion y nº."""
+def _mapa_primer_cobro_contratos(contrato_ids, sucursal=None):
+    """
+    Primer ingreso de caja por contrato (día real del recibo / cobranza).
+    Devuelve {contrato_id: datetime aware}.
+    """
+    import re as _re_ct
+
+    from inmobiliaria.models.caja import MovimientoCaja, TipoMovimientoCajaEnum
+
+    if not contrato_ids:
+        return {}
+    ids = {int(x) for x in contrato_ids if x}
+    if not ids:
+        return {}
+
+    out = {}
+    qs = MovimientoCaja.objects.filter(
+        tipo=TipoMovimientoCajaEnum.INGRESO,
+        fecha_eliminacion__isnull=True,
+    ).filter(
+        Q(concepto__icontains='Contrato #') | Q(concepto__icontains='Contrato#')
+    )
+    if sucursal is not None:
+        qs = qs.filter(sucursal=sucursal)
+    qs = qs.order_by('fecha', 'id').only('id', 'fecha', 'concepto')
+    for mov in qs.iterator(chunk_size=500):
+        m = _re_ct.search(r'Contrato\s*#\s*(\d+)\b', mov.concepto or '', _re_ct.I)
+        if not m:
+            continue
+        cid = int(m.group(1))
+        if cid not in ids or cid in out:
+            continue
+        fmov = mov.fecha
+        if not fmov:
+            continue
+        if timezone.is_naive(fmov):
+            fmov = timezone.make_aware(fmov, timezone.get_current_timezone())
+        out[cid] = fmov
+        if len(out) >= len(ids):
+            break
+    return out
+
+
+def _fecha_operacion_contrato(contrato, primer_cobro_dt=None):
+    """
+    Fecha op. en carátulas/registro: día del primer cobro si existe;
+    si no, fecha_operacion cargada o alta del contrato.
+    """
+    if primer_cobro_dt is not None:
+        d = _fecha_local_de_dt(primer_cobro_dt)
+        if d:
+            return d
+    cached = getattr(contrato, '_fecha_primer_cobro', None)
+    if cached is not None:
+        d = _fecha_local_de_dt(cached)
+        if d:
+            return d
+    fo = getattr(contrato, 'fecha_operacion', None)
+    if fo:
+        return fo
+    fc = getattr(contrato, 'fecha_creacion', None)
+    if fc:
+        try:
+            return timezone.localtime(fc).date()
+        except Exception:
+            return fc.date() if hasattr(fc, 'date') else None
+    return None
+
+
+def _instante_operacion_contrato(contrato, primer_cobro_dt=None):
+    """Momento real de la operación (cobro) o alta / fecha_operacion del contrato."""
+    cobro = primer_cobro_dt if primer_cobro_dt is not None else getattr(
+        contrato, '_fecha_primer_cobro', None
+    )
+    if cobro is not None:
+        if timezone.is_naive(cobro):
+            return timezone.make_aware(cobro, timezone.get_current_timezone())
+        try:
+            return timezone.localtime(cobro)
+        except Exception:
+            return cobro
     fc = getattr(contrato, 'fecha_creacion', None)
     if fc:
         try:
@@ -4357,16 +4436,25 @@ def lista_caratulas(request):
             except (TypeError, ValueError):
                 pass
         contratos = contratos.filter(q_ctr)
-    if not omitir_filtro_fechas:
+    # Fechas de contrato: no filtrar solo por fecha_operacion (puede diferir del cobro).
+    # Se amplia en SQL por fecha_operacion/creación y se afina en Python con primer cobro.
+    if not omitir_filtro_fechas and (dr_desde or dr_hasta):
+        q_ctr_fecha = Q()
         if dr_desde and dr_hasta:
-            contratos = contratos.filter(
-                fecha_operacion__gte=dr_desde,
-                fecha_operacion__lte=dr_hasta,
+            q_ctr_fecha |= Q(fecha_operacion__gte=dr_desde, fecha_operacion__lte=dr_hasta)
+            q_ctr_fecha |= Q(
+                fecha_creacion__date__gte=dr_desde,
+                fecha_creacion__date__lte=dr_hasta,
             )
         elif dr_desde:
-            contratos = contratos.filter(fecha_operacion__gte=dr_desde)
+            q_ctr_fecha |= Q(fecha_operacion__gte=dr_desde) | Q(
+                fecha_creacion__date__gte=dr_desde
+            )
         elif dr_hasta:
-            contratos = contratos.filter(fecha_operacion__lte=dr_hasta)
+            q_ctr_fecha |= Q(fecha_operacion__lte=dr_hasta) | Q(
+                fecha_creacion__date__lte=dr_hasta
+            )
+        contratos = contratos.filter(q_ctr_fecha)
 
     if estado_caratula_filtro == 'confirmada':
         contratos = contratos.filter(estado_confirmacion_caratula='confirmada')
@@ -4388,6 +4476,12 @@ def lista_caratulas(request):
     for r in reservas_list:
         r._fecha_primer_cobro = cobros_por_reserva.get(int(r.id))
 
+    cobros_por_contrato = _mapa_primer_cobro_contratos(
+        [c.id for c in contratos_list], sucursal=sucursal
+    )
+    for c in contratos_list:
+        c._fecha_primer_cobro = cobros_por_contrato.get(int(c.id))
+
     # Si filtramos por fechas, quedarnos con las cuya Fecha op. real cae en el rango
     # (cobro o alta), no solo las que matchearon el OR amplio de la query.
     if not omitir_filtro_fechas and (dr_desde or dr_hasta):
@@ -4403,6 +4497,18 @@ def lista_caratulas(request):
             filtradas.append(r)
         reservas_list = filtradas
         reserva_ids = [r.id for r in reservas_list]
+
+        filtradas_c = []
+        for c in contratos_list:
+            fop = _fecha_operacion_contrato(c, c._fecha_primer_cobro)
+            if not fop:
+                continue
+            if dr_desde and fop < dr_desde:
+                continue
+            if dr_hasta and fop > dr_hasta:
+                continue
+            filtradas_c.append(c)
+        contratos_list = filtradas_c
 
     liq_por_reserva = {}
     if reserva_ids:
@@ -4540,11 +4646,13 @@ def lista_caratulas(request):
                 'tipo_display': f'Contrato · {tipo_c}',
                 'numero': c.id,
                 'numero_display': f'CT {c.id}',
-                'fecha': c.fecha_operacion,
-                'fecha_operacion': c.fecha_operacion,
+                'fecha': _fecha_operacion_contrato(c, getattr(c, '_fecha_primer_cobro', None)),
+                'fecha_operacion': _fecha_operacion_contrato(c, getattr(c, '_fecha_primer_cobro', None)),
                 'fecha_desde': getattr(c, 'fecha_inicio', None),
                 'fecha_hasta': getattr(c, 'fecha_fin', None),
-                'sort_instante': _instante_operacion_contrato(c),
+                'sort_instante': _instante_operacion_contrato(
+                    c, getattr(c, '_fecha_primer_cobro', None)
+                ),
                 'caratula': _caratula_nombre_cliente(c.inquilino),
                 'propietario_nombre': _nombre_propietario_papel(getattr(p, 'propietario', None) if p else None),
                 'propiedad_linea': clinea,
@@ -4988,23 +5096,116 @@ def _url_cobrar_observaciones_contrato(contrato, cuotas_list):
 def _adjuntar_observaciones_a_cuotas(contrato, cuotas_list):
     """
     Lista única de observaciones del contrato (pendientes + cobradas).
-    Compat: no adjunta por cuota; el badge va en el botón global.
+    Incluye detalle de cobranza: fecha cobro, N° recibo, cuota donde se cobró.
     """
+    from django.urls import reverse
+
     items = []
     pendientes_count = 0
-    for o in ObservacionCobroInquilino.objects.filter(
-        contrato_id=contrato.id,
-        estado__in=(
-            ObservacionCobroInquilino.ESTADO_PENDIENTE,
-            ObservacionCobroInquilino.ESTADO_COBRADO,
-        ),
-    ).order_by('creado_en', 'id'):
+    qs = (
+        ObservacionCobroInquilino.objects.filter(
+            contrato_id=contrato.id,
+            estado__in=(
+                ObservacionCobroInquilino.ESTADO_PENDIENTE,
+                ObservacionCobroInquilino.ESTADO_COBRADO,
+            ),
+        )
+        .select_related('cuota', 'movimiento_cobro')
+        .prefetch_related('pagos__movimiento', 'pagos__cuota')
+        .order_by('creado_en', 'id')
+    )
+    for o in qs:
         cobrada = o.estado == ObservacionCobroInquilino.ESTADO_COBRADO
         if not cobrada:
             pendientes_count += 1
         monto = Decimal(str(o.monto or 0)).quantize(Decimal('0.01'))
         monto_cobrado = Decimal(str(o.monto_cobrado or 0)).quantize(Decimal('0.01'))
         saldo = o.saldo_pendiente
+
+        cobros = []
+        for p in o.pagos.all():
+            mov = p.movimiento
+            cuota_p = p.cuota
+            fecha_p = p.fecha
+            try:
+                if fecha_p and timezone.is_aware(fecha_p):
+                    fecha_txt = timezone.localtime(fecha_p).strftime('%d/%m/%Y')
+                elif fecha_p:
+                    fecha_txt = fecha_p.strftime('%d/%m/%Y')
+                else:
+                    fecha_txt = '—'
+            except Exception:
+                fecha_txt = '—'
+            recibo = '—'
+            url_recibo = ''
+            if mov is not None:
+                recibo = (
+                    getattr(mov, 'comprobante_listado', None)
+                    or getattr(mov, 'numero_liquidacion', None)
+                    or f'Mov #{mov.id}'
+                )
+                try:
+                    url_recibo = reverse('inmobiliaria:ver_recibo_movimiento', args=[mov.id])
+                except Exception:
+                    url_recibo = ''
+            cuota_txt = '—'
+            if cuota_p is not None:
+                cuota_txt = f'Cuota {cuota_p.numero_cuota}'
+                if getattr(cuota_p, 'fecha_vencimiento', None):
+                    cuota_txt += f' ({cuota_p.fecha_vencimiento.strftime("%m/%Y")})'
+            cobros.append({
+                'fecha': fecha_txt,
+                'recibo': str(recibo),
+                'url_recibo': url_recibo,
+                'cuota': cuota_txt,
+                'monto': float(Decimal(str(p.monto or 0))),
+            })
+
+        # Legacy: sin historial de pagos, usar último movimiento_cobro / cobrado_en.
+        if not cobros and (o.movimiento_cobro_id or o.cobrado_en or monto_cobrado > 0):
+            mov = o.movimiento_cobro
+            fecha_txt = '—'
+            if o.cobrado_en:
+                try:
+                    fecha_txt = timezone.localtime(o.cobrado_en).strftime('%d/%m/%Y')
+                except Exception:
+                    fecha_txt = str(o.cobrado_en)[:10]
+            elif mov and getattr(mov, 'fecha', None):
+                try:
+                    fecha_txt = timezone.localtime(mov.fecha).strftime('%d/%m/%Y')
+                except Exception:
+                    fecha_txt = mov.fecha.strftime('%d/%m/%Y') if hasattr(mov.fecha, 'strftime') else '—'
+            recibo = '—'
+            url_recibo = ''
+            if mov is not None:
+                recibo = (
+                    getattr(mov, 'comprobante_listado', None)
+                    or getattr(mov, 'numero_liquidacion', None)
+                    or f'Mov #{mov.id}'
+                )
+                try:
+                    url_recibo = reverse('inmobiliaria:ver_recibo_movimiento', args=[mov.id])
+                except Exception:
+                    url_recibo = ''
+            cuota_txt = '—'
+            if o.cuota_id and o.cuota:
+                cuota_txt = f'Cuota {o.cuota.numero_cuota}'
+                if getattr(o.cuota, 'fecha_vencimiento', None):
+                    cuota_txt += f' ({o.cuota.fecha_vencimiento.strftime("%m/%Y")})'
+            cobros.append({
+                'fecha': fecha_txt,
+                'recibo': str(recibo),
+                'url_recibo': url_recibo,
+                'cuota': cuota_txt,
+                'monto': float(monto_cobrado),
+            })
+
+        cuota_gasto = '—'
+        if o.cuota_id and o.cuota:
+            cuota_gasto = f'Cuota {o.cuota.numero_cuota}'
+            if getattr(o.cuota, 'fecha_vencimiento', None):
+                cuota_gasto += f' ({o.cuota.fecha_vencimiento.strftime("%m/%Y")})'
+
         items.append({
             'id': o.id,
             'nombre': (o.concepto_nombre or o.concepto_caja_id or '')[:120],
@@ -5021,6 +5222,8 @@ def _adjuntar_observaciones_a_cuotas(contrato, cuotas_list):
                 if (o.fecha or o.creado_en)
                 else '—'
             ),
+            'cuota_gasto': cuota_gasto,
+            'cobros': cobros,
         })
     for c in cuotas_list or []:
         c.observaciones_pendientes = []

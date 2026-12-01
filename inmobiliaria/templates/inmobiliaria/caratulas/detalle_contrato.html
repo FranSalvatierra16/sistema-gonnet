@@ -348,7 +348,7 @@
             return;
         }
         var html = '<div class="table-responsive"><table class="table table-sm mb-0 small"><thead><tr>' +
-            '<th>Fecha</th><th>Concepto</th><th>Detalle</th>' +
+            '<th>Fecha</th><th>Concepto</th><th>Detalle</th><th>Mes gasto</th>' +
             '<th class="text-end">Monto</th><th class="text-end">Cobrado</th><th class="text-end">Saldo</th>' +
             '<th>Estado</th><th></th></tr></thead><tbody>';
         filtradas.forEach(function (o) {
@@ -374,12 +374,32 @@
                 '<td class="text-nowrap">' + escapeHtml(o.fecha || '—') + '</td>' +
                 '<td>' + escapeHtml(o.nombre || '—') + '</td>' +
                 '<td class="text-break">' + escapeHtml(o.detalle || '—') + '</td>' +
+                '<td class="text-nowrap small">' + escapeHtml(o.cuota_gasto || '—') + '</td>' +
                 '<td class="text-end text-nowrap">' + formatMonto(o.monto, o.moneda) + '</td>' +
                 '<td class="text-end text-nowrap">' + formatMonto(montoCobrado, o.moneda) + '</td>' +
                 '<td class="text-end text-nowrap">' + formatMonto(saldo, o.moneda) + '</td>' +
                 '<td class="text-nowrap">' + estadoTxt + '</td>' +
                 '<td class="text-end">' + accion + '</td>' +
                 '</tr>';
+            var cobros = o.cobros || [];
+            if (cobros.length) {
+                html += '<tr class="table-light"><td colspan="9" class="py-1 px-2">' +
+                    '<div class="small text-muted mb-1"><i class="fas fa-receipt me-1"></i>Detalle de cobranza</div>' +
+                    '<ul class="list-unstyled mb-0 small">';
+                cobros.forEach(function (c) {
+                    var reciboHtml = escapeHtml(c.recibo || '—');
+                    if (c.url_recibo) {
+                        reciboHtml = '<a href="' + escapeHtml(c.url_recibo) + '" target="_blank" rel="noopener">' + reciboHtml + '</a>';
+                    }
+                    html += '<li class="d-flex flex-wrap gap-2 border-bottom border-light py-1">' +
+                        '<span><strong>Cobro:</strong> ' + escapeHtml(c.fecha || '—') + '</span>' +
+                        '<span><strong>Recibo:</strong> ' + reciboHtml + '</span>' +
+                        '<span><strong>En:</strong> ' + escapeHtml(c.cuota || '—') + '</span>' +
+                        '<span class="ms-auto"><strong>' + formatMonto(c.monto, o.moneda) + '</strong></span>' +
+                        '</li>';
+                });
+                html += '</ul></td></tr>';
+            }
         });
         html += '</tbody></table></div>';
         lista.innerHTML = html;

@@ -726,3 +726,44 @@ class ObservacionCobroInquilino(models.Model):
 
         self.save(update_fields=list(dict.fromkeys(fields)))
         return aplicado
+
+
+class ObservacionCobroPago(models.Model):
+    """
+    Historial de cobros a cuenta de un impuesto/gasto (ObservacionCobroInquilino).
+    Guarda fecha, recibo (movimiento), cuota donde se cobró e importe.
+    """
+
+    observacion = models.ForeignKey(
+        ObservacionCobroInquilino,
+        on_delete=models.CASCADE,
+        related_name='pagos',
+    )
+    movimiento = models.ForeignKey(
+        MovimientoCaja,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='observaciones_cobro_pagos',
+    )
+    cuota = models.ForeignKey(
+        'CuotaMensual',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='obs_cobro_pagos',
+        help_text='Cuota/mes en la que se cobró este impuesto o gasto.',
+    )
+    monto = models.DecimalField(max_digits=14, decimal_places=2)
+    fecha = models.DateTimeField(
+        default=timezone.now,
+        help_text='Fecha del cobro (normalmente la del movimiento de caja).',
+    )
+
+    class Meta:
+        verbose_name = 'Pago de observación cobro'
+        verbose_name_plural = 'Pagos de observaciones cobro'
+        ordering = ['fecha', 'id']
+
+    def __str__(self):
+        return f'Pago obs #{self.observacion_id} ${self.monto}'
