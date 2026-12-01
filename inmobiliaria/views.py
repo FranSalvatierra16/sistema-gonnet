@@ -5701,15 +5701,28 @@ def listado_salidas(request):
                 'hora_value': hora_c.strftime('%H:%M') if hora_c else '',
             })
 
-    # Por día: alfabético por inquilino (titular). Resto: mismo criterio de titular.
-    salidas.sort(
-        key=lambda x: (
-            (x.get('titular_apellido') or '').casefold(),
-            (x.get('titular_nombre') or '').casefold(),
-            (x.get('titular') or '').casefold(),
+    # Por día → apellido del turista (titular).
+    # Invierno / 24 meses → apellido del propietario.
+    def _sort_salida(x):
+        tipo = (x.get('tipo_menu') or '').strip().lower()
+        if tipo == 'dia':
+            return (
+                0,
+                (x.get('titular_apellido') or '').casefold(),
+                (x.get('titular_nombre') or '').casefold(),
+                (x.get('titular') or '').casefold(),
+                x.get('operacion') or '',
+            )
+        grupo = 1 if tipo == 'invierno' else 2
+        return (
+            grupo,
+            (x.get('propietario_apellido') or '').casefold(),
+            (x.get('propietario_nombre') or '').casefold(),
+            (x.get('propietario') or '').casefold(),
             x.get('operacion') or '',
         )
-    )
+
+    salidas.sort(key=_sort_salida)
 
     # Agenda: contratos con día y/o hora ya cargados (alrededor de la fecha filtrada).
     agenda = []
@@ -5752,10 +5765,11 @@ def listado_salidas(request):
                 apv = (getattr(c.vendedor, 'apellido', '') or '').strip()
                 nov = (getattr(c.vendedor, 'nombre', '') or '').strip()
                 vendedor = (apv or nov or '—').upper()
-            prop_ap = '—'
+            prop_ap = prop_no = ''
             prop_obj = getattr(getattr(c, 'propiedad', None), 'propietario', None)
             if prop_obj:
-                prop_ap = (getattr(prop_obj, 'apellido', '') or '').strip() or '—'
+                prop_ap = (getattr(prop_obj, 'apellido', '') or '').strip()
+                prop_no = (getattr(prop_obj, 'nombre', '') or '').strip()
             agenda.append({
                 'contrato_id': c.id,
                 'fecha_salida': fecha_sal,
@@ -5766,7 +5780,9 @@ def listado_salidas(request):
                 'tipo_alquiler': ('Invierno' if tipo_menu == 'invierno' else '24 meses'),
                 'carpeta': (getattr(c, 'numero_carpeta', None) or '').strip() or '—',
                 'titular': titular,
-                'propietario': prop_ap,
+                'propietario': f'{prop_ap}, {prop_no}'.strip(', ') or '—',
+                'propietario_apellido': prop_ap,
+                'propietario_nombre': prop_no,
                 'productor': vendedor,
                 'direccion': (getattr(c.propiedad, 'direccion', None) or '—'),
                 'piso': (getattr(c.propiedad, 'piso', None) or '—'),
@@ -5774,7 +5790,16 @@ def listado_salidas(request):
                 'llave': (getattr(c.propiedad, 'llave', None) or '—'),
                 'operacion': f'{c.id:05d}',
             })
-        agenda.sort(key=lambda x: (x.get('fecha_salida_iso') or '', x.get('hora_sort') or '99:99', x.get('operacion') or ''))
+        # Día/hora, y dentro del mismo momento por apellido del propietario.
+        agenda.sort(
+            key=lambda x: (
+                x.get('fecha_salida_iso') or '',
+                x.get('hora_sort') or '99:99',
+                (x.get('propietario_apellido') or '').casefold(),
+                (x.get('propietario_nombre') or '').casefold(),
+                x.get('operacion') or '',
+            )
+        )
 
     suma_depositos = Decimal('0')
     for s in salidas:
