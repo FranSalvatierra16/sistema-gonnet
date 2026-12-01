@@ -33,7 +33,7 @@
     </div>
     <div class="print-only-header print-header-agenda d-none mb-2">
         <h2 class="h5 mb-0">Agenda de salidas — {{ fecha_obj|date:"d/m/Y" }}</h2>
-        <p class="mb-0 small">Ordenadas por día y hora · Total en agenda: <span class="print-agenda-count">{{ cantidad_agenda }}</span>{% if tipo_filtro and tipo_filtro != 'todos' %} · Filtro: {{ tipo_filtro }}{% endif %}</p>
+        <p class="mb-0 small">Ordenadas por apellido del propietario · Total en agenda: <span class="print-agenda-count">{{ cantidad_agenda }}</span>{% if tipo_filtro and tipo_filtro != 'todos' %} · Filtro: {{ tipo_filtro }}{% endif %}</p>
     </div>
 
     <form method="get" class="card card-body mb-3 no-print">
