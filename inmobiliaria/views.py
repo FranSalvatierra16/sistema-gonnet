@@ -5790,13 +5790,14 @@ def listado_salidas(request):
                 'llave': (getattr(c.propiedad, 'llave', None) or '—'),
                 'operacion': f'{c.id:05d}',
             })
-        # Día/hora, y dentro del mismo momento por apellido del propietario.
+        # Invierno / 24 meses: alfabético por apellido del propietario.
         agenda.sort(
             key=lambda x: (
-                x.get('fecha_salida_iso') or '',
-                x.get('hora_sort') or '99:99',
                 (x.get('propietario_apellido') or '').casefold(),
                 (x.get('propietario_nombre') or '').casefold(),
+                (x.get('propietario') or '').casefold(),
+                x.get('fecha_salida_iso') or '',
+                x.get('hora_sort') or '99:99',
                 x.get('operacion') or '',
             )
         )
