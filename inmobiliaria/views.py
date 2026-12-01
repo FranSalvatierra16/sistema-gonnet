@@ -3695,7 +3695,7 @@ def propiedad_detalle(request, propiedad_id):
     # Obtener el historial de disponibilidad (sin duplicados: mismo rango+estado+reserva solo una vez)
     historiales_qs = HistorialDisponibilidad.objects.filter(
         propiedad=propiedad
-    ).select_related('reserva', 'reserva__cliente').order_by('fecha_inicio', 'fecha_fin')
+    ).select_related('reserva', 'reserva__cliente').order_by('-fecha_inicio', '-fecha_fin')
     seen = set()
     historiales = []
     for h in historiales_qs:
@@ -3936,7 +3936,8 @@ def propiedad_detalle(request, propiedad_id):
                     contrato=None,
                     fecha_actualizacion=info_invierno.fecha_actualizacion,
                 ))
-    historiales.sort(key=lambda x: (x.fecha_inicio, x.fecha_fin))
+    # Más nueva arriba → más vieja abajo
+    historiales.sort(key=lambda x: (x.fecha_inicio, x.fecha_fin), reverse=True)
     
     # Obtener imágenes usando el related_name correcto
     imagenes = propiedad.imagenes.all()
@@ -11298,10 +11299,10 @@ def ver_historial_disponibilidad(request, propiedad_id):
     propiedad = get_object_or_404(Propiedad, pk=propiedad_id)
     if propiedad.historial_disponibilidad_desactualizado():
         _reconstruir_historial_tras_disponibilidad(propiedad)
-    # Orden cronológico: más antiguo primero (fecha_inicio ascendente)
+    # Orden: más nueva arriba, más vieja abajo (fecha_inicio descendente)
     historial_qs = HistorialDisponibilidad.objects.filter(
         propiedad=propiedad
-    ).select_related('reserva', 'reserva__cliente').order_by('fecha_inicio', 'fecha_fin', 'id')
+    ).select_related('reserva', 'reserva__cliente').order_by('-fecha_inicio', '-fecha_fin', '-id')
 
     items = []
     for h in historial_qs:
@@ -11474,7 +11475,8 @@ def ver_historial_disponibilidad(request, propiedad_id):
     # Recortar segmentos 'libre' que se superpongan con contratos vigentes.
     items = _clip_libre_por_contratos_invierno(items, contratos_invierno + contratos_largos)
 
-    items.sort(key=lambda x: x['_sort'])
+    # Más nueva arriba → más vieja abajo
+    items.sort(key=lambda x: x['_sort'], reverse=True)
     for it in items:
         del it['_sort']
 
@@ -14231,42 +14233,60 @@ def _apertura_saldos_desde_cierre(
     return _saldos_teoricos_a_dict_arqueo(saldos_teoricos)
 
 
+def _monto_deposito_movimiento_efectivo(mov):
+    """
+    Monto de transferencia que debe sumar en caja.
+    Preferí cupones (TransferenciaMovimientoCaja); si no hay, ``monto_deposito``.
+    """
+    try:
+        cups = list(mov.transferencias.all())
+    except Exception:
+        cups = []
+    if cups:
+        suma = sum(
+            (Decimal(str(t.monto or 0)) for t in cups if Decimal(str(t.monto or 0)) > 0),
+            Decimal('0'),
+        ).quantize(Decimal('0.01'))
+        if suma > 0:
+            return suma
+    return Decimal(str(getattr(mov, 'monto_deposito', 0) or 0)).quantize(Decimal('0.01'))
+
+
+def _monto_deposito_mov_en_destino(mov, destinos_ok):
+    """Parte del depósito del movimiento que corresponde a alguno de ``destinos_ok``."""
+    destinos_ok = {d for d in destinos_ok if d}
+    try:
+        cups = [
+            t for t in mov.transferencias.all()
+            if Decimal(str(t.monto or 0)) > 0
+        ]
+    except Exception:
+        cups = []
+    if cups:
+        return sum(
+            (
+                Decimal(str(t.monto or 0))
+                for t in cups
+                if (t.destino or '') in destinos_ok
+            ),
+            Decimal('0'),
+        ).quantize(Decimal('0.01'))
+    if (getattr(mov, 'destino_deposito', None) or '') in destinos_ok:
+        return Decimal(str(mov.monto_deposito or 0)).quantize(Decimal('0.01'))
+    return Decimal('0.00')
+
+
 def _deposito_ing_egr_cuenta(ingresos, egresos, cuenta):
-    """Ingresos/egresos por cuenta, incl. destinos legacy galicia/mp."""
+    """Ingresos/egresos por cuenta: cupones + destinos legacy galicia/mp."""
     dest = f'cuenta_{cuenta.id}'
-    ing = sum(
-        Decimal(str(m.monto_deposito or 0))
-        for m in ingresos
-        if getattr(m, 'destino_deposito', None) == dest
-    )
-    egr = sum(
-        Decimal(str(m.monto_deposito or 0))
-        for m in egresos
-        if getattr(m, 'destino_deposito', None) == dest
-    )
+    destinos = {dest}
     texto = f'{(cuenta.nombre_banco or "").lower()} {(cuenta.alias or "").lower()}'
     if 'galicia' in texto:
-        ing += sum(
-            Decimal(str(m.monto_deposito or 0))
-            for m in ingresos
-            if getattr(m, 'destino_deposito', None) == 'galicia'
-        )
-        egr += sum(
-            Decimal(str(m.monto_deposito or 0))
-            for m in egresos
-            if getattr(m, 'destino_deposito', None) == 'galicia'
-        )
+        destinos.add('galicia')
     if 'mercado' in texto or ' mp' in f' {texto}' or texto.strip().endswith(' mp'):
-        ing += sum(
-            Decimal(str(m.monto_deposito or 0))
-            for m in ingresos
-            if getattr(m, 'destino_deposito', None) == 'mp'
-        )
-        egr += sum(
-            Decimal(str(m.monto_deposito or 0))
-            for m in egresos
-            if getattr(m, 'destino_deposito', None) == 'mp'
-        )
+        destinos.add('mp')
+    ing = sum((_monto_deposito_mov_en_destino(m, destinos) for m in ingresos), Decimal('0'))
+    egr = sum((_monto_deposito_mov_en_destino(m, destinos) for m in egresos), Decimal('0'))
     return ing, egr
 
 
@@ -14924,8 +14944,17 @@ def _build_context_detalle_caja(request, caja, movimientos_order=('-fecha', '-id
         'efectivo': sum(m.monto_efectivo for m in ingresos),
         'cheque': sum(m.monto_cheque for m in ingresos),
         'tarjeta': sum(m.monto_tarjeta for m in ingresos),
-        'deposito': sum(m.monto_deposito for m in ingresos),
-        'total': sum(m.monto_total for m in ingresos)
+        'deposito': sum((_monto_deposito_movimiento_efectivo(m) for m in ingresos), Decimal('0')),
+        'total': sum(
+            (
+                Decimal(str(m.monto_efectivo or 0))
+                + Decimal(str(m.monto_cheque or 0))
+                + Decimal(str(m.monto_tarjeta or 0))
+                + _monto_deposito_movimiento_efectivo(m)
+                for m in ingresos
+            ),
+            Decimal('0'),
+        ),
     }
     totales_ingresos['cuentas_bancarias'] = {}
     for cuenta in cuentas_bancarias:
@@ -14942,8 +14971,17 @@ def _build_context_detalle_caja(request, caja, movimientos_order=('-fecha', '-id
         'efectivo': sum(m.monto_efectivo for m in egresos),
         'cheque': sum(m.monto_cheque for m in egresos),
         'tarjeta': sum(m.monto_tarjeta for m in egresos),
-        'deposito': sum(m.monto_deposito for m in egresos),
-        'total': sum(m.monto_total for m in egresos)
+        'deposito': sum((_monto_deposito_movimiento_efectivo(m) for m in egresos), Decimal('0')),
+        'total': sum(
+            (
+                Decimal(str(m.monto_efectivo or 0))
+                + Decimal(str(m.monto_cheque or 0))
+                + Decimal(str(m.monto_tarjeta or 0))
+                + _monto_deposito_movimiento_efectivo(m)
+                for m in egresos
+            ),
+            Decimal('0'),
+        ),
     }
     totales_egresos['cuentas_bancarias'] = {}
     for cuenta in cuentas_bancarias:
@@ -16111,11 +16149,19 @@ def _parse_transferencias_movimiento_post(request, cuentas_ids=None):
 
 
 def _guardar_transferencias_movimiento(movimiento, transferencias_detalle):
-    """Persiste las transferencias (cupones) del movimiento."""
+    """
+    Persiste las transferencias (cupones) del movimiento y sincroniza
+    ``monto_deposito`` / destino / fecha legacy para que el saldo de caja sume.
+    """
     from inmobiliaria.models import TransferenciaMovimientoCaja
 
     movimiento.transferencias.all().delete()
-    if not transferencias_detalle:
+    con_monto = [
+        t for t in (transferencias_detalle or [])
+        if Decimal(str(t.get('monto') or 0)) > 0
+    ]
+    if not con_monto:
+        # Sin cupones: no tocar monto_deposito (puede ser legacy sin filas).
         return
     objs = [
         TransferenciaMovimientoCaja(
@@ -16126,9 +16172,37 @@ def _guardar_transferencias_movimiento(movimiento, transferencias_detalle):
             referencia=item.get('referencia') or '',
             orden=idx,
         )
-        for idx, item in enumerate(transferencias_detalle)
+        for idx, item in enumerate(con_monto)
     ]
     TransferenciaMovimientoCaja.objects.bulk_create(objs)
+
+    suma = sum((Decimal(str(t['monto'] or 0)) for t in con_monto), Decimal('0')).quantize(
+        Decimal('0.01')
+    )
+    update_fields = []
+    if Decimal(str(movimiento.monto_deposito or 0)) != suma:
+        movimiento.monto_deposito = suma
+        update_fields.append('monto_deposito')
+    destinos = {
+        (t.get('destino') or '').strip()
+        for t in con_monto
+        if (t.get('destino') or '').strip()
+    }
+    if len(destinos) > 1:
+        nuevo_destino = 'mixto'
+    elif len(destinos) == 1:
+        nuevo_destino = next(iter(destinos))
+    else:
+        nuevo_destino = movimiento.destino_deposito
+    if (movimiento.destino_deposito or '') != (nuevo_destino or ''):
+        movimiento.destino_deposito = nuevo_destino or None
+        update_fields.append('destino_deposito')
+    fechas = [t.get('fecha') for t in con_monto if t.get('fecha')]
+    if fechas and not movimiento.fecha_transferencia:
+        movimiento.fecha_transferencia = fechas[0]
+        update_fields.append('fecha_transferencia')
+    if update_fields and getattr(movimiento, 'pk', None):
+        movimiento.save(update_fields=update_fields)
 
 
 def _aplicar_transferencias_a_movimiento(movimiento, request, cuentas_bancarias=None):

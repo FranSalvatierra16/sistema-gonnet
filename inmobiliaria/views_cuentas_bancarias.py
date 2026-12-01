@@ -179,7 +179,32 @@ def _saldo_apertura_periodo(
         fecha_banco__gte=corte,
         fecha_banco__lt=fd,
     )
-    return (saldo_si + _neto_movimientos_cuenta(qs_prev)).quantize(Decimal('0.01'))
+    neto = _neto_movimientos_cuenta(qs_prev)
+    neto += _neto_legacy_cuenta_sin_cupon(
+        sucursal, destino, fecha_banco__gte=corte, fecha_banco__lt=fd
+    )
+    return (saldo_si + neto).quantize(Decimal('0.01'))
+
+
+def _neto_legacy_cuenta_sin_cupon(sucursal, destino, **fecha_filters) -> Decimal:
+    """Movimientos con destino_deposito legacy y sin cupón a esa cuenta."""
+    tiene_cupon = TransferenciaMovimientoCaja.objects.filter(
+        movimiento_id=OuterRef('pk'),
+        destino=destino,
+        monto__gt=0,
+    )
+    qs_legacy = (
+        MovimientoCaja.objects.filter(
+            sucursal=sucursal,
+            fecha_eliminacion__isnull=True,
+            destino_deposito=destino,
+            monto_deposito__gt=0,
+        )
+        .annotate(fecha_banco=Coalesce(F('fecha_transferencia'), TruncDate('fecha')))
+        .filter(**fecha_filters)
+        .exclude(Exists(tiene_cupon))
+    )
+    return _neto_movimientos_cuenta(qs_legacy)
 
 
 def ingreso_egreso_cuenta_en_fecha(cuenta, sucursal, fecha_dia):
@@ -200,9 +225,34 @@ def ingreso_egreso_cuenta_en_fecha(cuenta, sucursal, fecha_dia):
         qs.filter(movimiento__tipo=TipoMovimientoCajaEnum.EGRESO).aggregate(t=Sum('monto'))['t']
         or Decimal('0')
     )
+    # Legacy sin cupón
+    tiene_cupon = TransferenciaMovimientoCaja.objects.filter(
+        movimiento_id=OuterRef('pk'),
+        destino=destino,
+        monto__gt=0,
+    )
+    qs_leg = (
+        MovimientoCaja.objects.filter(
+            sucursal=sucursal,
+            fecha_eliminacion__isnull=True,
+            destino_deposito=destino,
+            monto_deposito__gt=0,
+        )
+        .annotate(fecha_banco=Coalesce(F('fecha_transferencia'), TruncDate('fecha')))
+        .filter(fecha_banco=fd)
+        .exclude(Exists(tiene_cupon))
+    )
+    ing_l = (
+        qs_leg.filter(tipo=TipoMovimientoCajaEnum.INGRESO).aggregate(t=Sum('monto_deposito'))['t']
+        or Decimal('0')
+    )
+    egr_l = (
+        qs_leg.filter(tipo=TipoMovimientoCajaEnum.EGRESO).aggregate(t=Sum('monto_deposito'))['t']
+        or Decimal('0')
+    )
     return (
-        Decimal(str(ing)).quantize(Decimal('0.01')),
-        Decimal(str(egr)).quantize(Decimal('0.01')),
+        (Decimal(str(ing)) + Decimal(str(ing_l))).quantize(Decimal('0.01')),
+        (Decimal(str(egr)) + Decimal(str(egr_l))).quantize(Decimal('0.01')),
     )
 
 
@@ -210,8 +260,9 @@ def saldo_cuenta_bancaria_al(cuenta, sucursal, fecha_hasta) -> Decimal:
     """
     Saldo de la cuenta al cierre de ``fecha_hasta`` (extracto bancario).
 
-    = saldo inicial de corte + neto de movimientos con fecha_banco desde el corte
-    hasta ``fecha_hasta`` inclusive. Misma base que «Transferencias a esta cuenta».
+    = saldo inicial de corte + neto desde el corte hasta ``fecha_hasta`` inclusive.
+    Incluye cupones (TransferenciaMovimientoCaja) y movimientos legacy
+    (destino_deposito + monto_deposito sin cupón), misma base que el listado.
     """
     fh = _parse_fecha_filtro(fecha_hasta)
     if fh is None:
@@ -221,11 +272,16 @@ def saldo_cuenta_bancaria_al(cuenta, sucursal, fecha_hasta) -> Decimal:
     corte = _fecha_corte_cuenta(cuenta)
     if fh < corte:
         return Decimal('0.00')
-    qs = _qs_transferencias_cuenta(sucursal, destino).filter(
+    # Cupones + legacy sin cupón (misma base que el listado del extracto)
+    qs_tr = _qs_transferencias_cuenta(sucursal, destino).filter(
         fecha_banco__gte=corte,
         fecha_banco__lte=fh,
     )
-    return (saldo_si + _neto_movimientos_cuenta(qs)).quantize(Decimal('0.01'))
+    neto = _neto_movimientos_cuenta(qs_tr)
+    neto += _neto_legacy_cuenta_sin_cupon(
+        sucursal, destino, fecha_banco__gte=corte, fecha_banco__lte=fh
+    )
+    return (saldo_si + neto).quantize(Decimal('0.01'))
 
 
 def _etiqueta_inquilino_movimiento(m: MovimientoCaja) -> str:

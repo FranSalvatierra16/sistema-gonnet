@@ -119,8 +119,9 @@ def _tipo_key_liq(liq):
 @login_required
 def liquidaciones_pendientes(request):
     """
-    Liquidaciones ya creadas en estado pendiente (a pagar al propietario).
+    Liquidaciones ya creadas a pagar al propietario (pendiente / cerrada).
     No lista operaciones sin liquidación: eso confundía con altas de ayer.
+    Orden: alfabético por propietario.
     """
     from inmobiliaria.liquidacion_operacion import enriquecer_info_operacion_liquidaciones
 
@@ -129,13 +130,15 @@ def liquidaciones_pendientes(request):
     q = (request.GET.get('q') or '').strip()
     tipo_filtro = (request.GET.get('tipo') or '').strip()
 
+    # «cerrada» también se puede pagar en caja (_pagar_liquidaciones_en_caja).
+    estados_a_pagar = ('pendiente', 'cerrada')
     qs = (
         LiquidacionPropietario.objects.filter(
             sucursal=sucursal,
-            estado='pendiente',
+            estado__in=estados_a_pagar,
         )
         .exclude(
-            estado__in=('pagada', 'oficina', 'procesada', 'cancelada', 'cerrada'),
+            estado__in=('pagada', 'oficina', 'procesada', 'cancelada'),
         )
         .select_related(
             'propietario',
@@ -143,7 +146,12 @@ def liquidaciones_pendientes(request):
             'reserva',
             'contrato',
         )
-        .order_by('fecha_desde', 'id')
+        .order_by(
+            'propietario__apellido',
+            'propietario__nombre',
+            'fecha_desde',
+            'id',
+        )
     )
 
     if q:
@@ -158,13 +166,13 @@ def liquidaciones_pendientes(request):
             q_filtro |= Q(id=int(q)) | Q(reserva_id=int(q)) | Q(contrato_id=int(q))
         qs = qs.filter(q_filtro)
 
-    liquidaciones = list(qs[:2000])
+    liquidaciones = list(qs[:3000])
     enriquecer_info_operacion_liquidaciones(liquidaciones)
 
     filas = []
     for liq in liquidaciones:
-        # Cinturón y tirantes: nunca listar pagadas / oficina aunque el estado venga raro.
-        if (liq.estado or '').strip().lower() != 'pendiente':
+        estado_norm = (liq.estado or '').strip().lower()
+        if estado_norm not in estados_a_pagar:
             continue
 
         ok, fi, ff = _pasa_filtro_periodo(liq, desde, hasta)
@@ -193,12 +201,23 @@ def liquidaciones_pendientes(request):
             'tipo_display': getattr(liq, 'tipo_operacion_display', None) or '',
             'descripcion': _descripcion_liquidacion(liq),
             'n_liq': f'#{liq.id}',
+            'estado': estado_norm,
             'fecha_inicio': fi,
             'fecha_fin': ff,
             'moneda': moneda,
             'monto_propietario': monto,
             'url_detalle': reverse('inmobiliaria:detalle_liquidacion', args=[liq.id]),
+            '_sort_prop': (nombre_propietario or '').casefold(),
+            '_sort_fecha': fi or date.min,
+            '_sort_id': liq.id,
         })
+
+    # Refuerzo alfabético en memoria (por si el JOIN deja nulos al final).
+    filas.sort(key=lambda f: (f['_sort_prop'], f['_sort_fecha'], f['_sort_id']))
+    for f in filas:
+        f.pop('_sort_prop', None)
+        f.pop('_sort_fecha', None)
+        f.pop('_sort_id', None)
 
     totales = {}
     for f in filas:

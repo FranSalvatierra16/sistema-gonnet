@@ -1742,6 +1742,7 @@ def _guardar_caratula_reserva(request, reserva):
     reserva.cuota_pendiente = max(
         Decimal('0'), precio_total - senia
     ).quantize(Decimal('0.01'))
+    moneda_anterior = (getattr(reserva, 'moneda', None) or 'ARS').strip().upper()
     reserva.moneda = moneda
     reserva.estado = estado
 
@@ -1807,6 +1808,20 @@ def _guardar_caratula_reserva(request, reserva):
         return False
 
     reserva.save()
+
+    # Al pasar de U$S a pesos (o al revés), alinear liquidaciones de la operación.
+    if moneda_anterior != moneda:
+        try:
+            from inmobiliaria.models import LiquidacionPropietario
+
+            LiquidacionPropietario.objects.filter(reserva_id=reserva.id).exclude(
+                moneda=moneda
+            ).update(moneda=moneda)
+        except Exception:
+            logger.exception(
+                'guardar_caratula_reserva: no se pudo sync moneda liquidaciones reserva_id=%s',
+                reserva.id,
+            )
 
     from inmobiliaria.historial_inquilino import registrar_cambios_reserva_historial_inquilino
 

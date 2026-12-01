@@ -74,45 +74,53 @@ class Caja(models.Model):
     observaciones_cierre = models.TextField(blank=True)
     
     def get_saldo_actual(self):
-        """Saldo = inicial + ingresos − egresos (una sola query agregada)."""
-        from django.db.models import Sum, Case, When, F, Value, DecimalField
-        from django.db.models.functions import Coalesce
-
-        dec = DecimalField(max_digits=14, decimal_places=2)
-        zero = Value(Decimal('0'), output_field=dec)
-        movimientos = MovimientoCaja.objects.filter(caja=self)
-        totales = movimientos.aggregate(
-            ingresos=Coalesce(
-                Sum(
-                    Case(
-                        When(
-                            tipo=TipoMovimientoCajaEnum.INGRESO,
-                            then=F('monto_efectivo') + F('monto_cheque') + F('monto_tarjeta') + F('monto_deposito'),
-                        ),
-                        default=zero,
-                        output_field=dec,
-                    )
-                ),
-                zero,
-            ),
-            egresos=Coalesce(
-                Sum(
-                    Case(
-                        When(
-                            tipo=TipoMovimientoCajaEnum.EGRESO,
-                            then=F('monto_efectivo') + F('monto_cheque') + F('monto_tarjeta') + F('monto_deposito'),
-                        ),
-                        default=zero,
-                        output_field=dec,
-                    )
-                ),
-                zero,
-            ),
+        """
+        Saldo = inicial + ingresos − egresos.
+        En transferencia usa cupones si existen; si no, ``monto_deposito``
+        (evita ingresos con cupones que no sumaban cuando el campo quedó en 0).
+        """
+        movimientos = (
+            MovimientoCaja.objects.filter(caja=self)
+            .prefetch_related('transferencias')
+            .only(
+                'id',
+                'tipo',
+                'monto_efectivo',
+                'monto_cheque',
+                'monto_tarjeta',
+                'monto_deposito',
+            )
         )
+        ingresos = Decimal('0')
+        egresos = Decimal('0')
+        for m in movimientos:
+            cups = [
+                t for t in m.transferencias.all()
+                if Decimal(str(t.monto or 0)) > 0
+            ]
+            if cups:
+                dep = sum((Decimal(str(t.monto or 0)) for t in cups), Decimal('0'))
+            else:
+                dep = Decimal(str(m.monto_deposito or 0))
+            total = (
+                Decimal(str(m.monto_efectivo or 0))
+                + Decimal(str(m.monto_cheque or 0))
+                + Decimal(str(m.monto_tarjeta or 0))
+                + dep
+            )
+            if (m.tipo or '').upper() in (
+                TipoMovimientoCajaEnum.INGRESO,
+                'IN',
+                'I',
+                'INGRESO',
+            ):
+                ingresos += total
+            else:
+                egresos += total
         return (
             Decimal(str(self.saldo_inicial or 0))
-            + Decimal(str(totales['ingresos'] or 0))
-            - Decimal(str(totales['egresos'] or 0))
+            + ingresos.quantize(Decimal('0.01'))
+            - egresos.quantize(Decimal('0.01'))
         )
 
     def __str__(self):
