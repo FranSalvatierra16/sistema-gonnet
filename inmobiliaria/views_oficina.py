@@ -89,9 +89,31 @@ def _concepto_es_cobro_locacion_libro(concepto):
     return bool(_RE_COBRO_LOCACION_LIBRO.search(concepto or ''))
 
 
+def _texto_movimiento_filtro_libro(mov):
+    """
+    Texto a inspeccionar para filtros del libro.
+    El nombre legible (ej. «Total Locación y/o Honorarios») suele vivir en
+    concepto_detalle (JSON) y no en concepto; hay que mirar ambos.
+    """
+    partes = [
+        getattr(mov, 'concepto', None) or '',
+        getattr(mov, 'concepto_detalle', None) or '',
+    ]
+    try:
+        partes.append(mov.concepto_sin_pipe_conceptos() or '')
+    except Exception:
+        pass
+    return '\n'.join(p for p in partes if p)
+
+
 def _es_ingreso_caja(mov):
     tipo = (getattr(mov, 'tipo', None) or '').strip().upper()
     return tipo in ('IN', 'I', 'INGRESO')
+
+
+def _es_egreso_caja(mov):
+    tipo = (getattr(mov, 'tipo', None) or '').strip().upper()
+    return tipo in ('EG', 'E', 'EGRESO')
 
 
 def _movimiento_excluido_libro_oficina(mov, propiedad=None):
@@ -109,6 +131,11 @@ def _movimiento_excluido_libro_oficina(mov, propiedad=None):
         return True
     # Solo gastos + liquidaciones: los ingresos de caja no van al libro.
     if _es_ingreso_caja(mov):
+        return True
+    # Defensa: cobros de locación/honorarios con tipo vacío o raro (no egresos reales).
+    if not _es_egreso_caja(mov) and _concepto_es_cobro_locacion_libro(
+        _texto_movimiento_filtro_libro(mov)
+    ):
         return True
     return False
 
@@ -2081,21 +2108,21 @@ def _fila_libro_desde_movimiento(mov, monto_prop_por_reserva=None, cotiz_por_res
     reserva_id = None
     es_operacion_libro = False
 
-    conc_chk = getattr(mov, 'concepto', None) or ''
+    conc_chk = _texto_movimiento_filtro_libro(mov)
     if _concepto_es_operacion_anulada(conc_chk):
         return None
 
     # El libro del depto solo lleva gastos (egresos) y liquidaciones.
     # Ningún ingreso de caja (saldos, depósitos, operaciones, cobros).
+    # Ej. Falucho 1364 27/11: «Total Locación y/o Honorarios» $120.000 (recibo)
+    # no debe listarse; sí la liquidación al propietario ($80.000).
     if not es_egreso:
         return None
 
     # Egresos de pago de liquidación al propietario: el alquiler ya se acredita
     # por la fila de liquidación confirmada; no duplicar como gasto.
-    if es_egreso:
-        conc_eg = (getattr(mov, 'concepto', None) or '')
-        if re.search(r'Liquidaci[oó]n\s+Propietario', conc_eg, re.IGNORECASE):
-            return None
+    if re.search(r'Liquidaci[oó]n\s+Propietario', conc_chk, re.IGNORECASE):
+        return None
 
     if es_egreso:
         ars_bruto = ars
