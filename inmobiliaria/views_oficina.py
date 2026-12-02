@@ -501,29 +501,14 @@ def _filas_liquidaciones_confirmadas_libro(
         qs = qs.filter(Q(fecha_desde__isnull=True) | Q(fecha_desde__lte=dr_hasta + margen))
 
     from inmobiliaria.views import fecha_periodo_libro_liquidacion
-    from inmobiliaria.views_caratulas import _mapa_primer_cobro_reservas
-
-    liqs = list(qs)
-    cobros_reserva = _mapa_primer_cobro_reservas(
-        [getattr(l, 'reserva_id', None) for l in liqs if getattr(l, 'reserva_id', None)],
-        sucursal=sucursal,
-    )
 
     filas = []
-    for liq in liqs:
-        # Por día (reserva): fecha del cobro / proceso (igual que carátulas).
-        # Contrato mensual: período de locación (mes del alquiler).
+    for liq in qs:
+        # Mes del libro / reporte deptos = período de locación o estadía
+        # (no la fecha del cobro: si no, señas de enero cobradas en noviembre
+        # suman en noviembre y desconfiguran el mes de oficina).
         reserva_id = getattr(liq, 'reserva_id', None)
-        if reserva_id:
-            fecha_raw = (
-                cobros_reserva.get(int(reserva_id))
-                or getattr(liq, 'fecha_procesamiento', None)
-                or getattr(liq, 'fecha_creacion', None)
-                or fecha_periodo_libro_liquidacion(liq)
-            )
-        else:
-            # Mes que le corresponde = período de locación (cuotas) o fecha_desde.
-            fecha_raw = fecha_periodo_libro_liquidacion(liq)
+        fecha_raw = fecha_periodo_libro_liquidacion(liq)
         if fecha_raw is None:
             continue
         if isinstance(fecha_raw, datetime):
