@@ -63,11 +63,14 @@ _RE_OPERACION_ANULADA = re.compile(
 # Cobros mal vinculados que no deben aparecer en libros de oficina (desconfiguran totales).
 _MOVIMIENTOS_EXCLUIDOS_LIBRO_OFICINA = frozenset({4441})
 
-# Ingresos de caja que son cobros de locación/honorarios/depósito: el libro
-# acredita alquileres solo vía liquidación confirmada (no el bruto del recibo).
+# Ingresos de caja que son cobros / saldos de operación: el libro solo lleva
+# gastos (egresos) y liquidaciones confirmadas (alquileres).
 _RE_COBRO_LOCACION_LIBRO = re.compile(
     r'(?:'
     r'total\s+locaci[oó]n'
+    r'|saldo\s+locaci[oó]n'
+    r'|locaci[oó]n'
+    r'|alquiler'
     r'|honorarios?(?:\s+de\s+administraci[oó]n)?'
     r'|dep[oó]sito\s+(?:de\s+)?garant[ií]a'
     r'|se[nñ]a(?:\s+de\s+garant[ií]a)?'
@@ -82,12 +85,20 @@ def _concepto_es_operacion_anulada(concepto):
 
 
 def _concepto_es_cobro_locacion_libro(concepto):
-    """True si el texto parece un cobro de operación (locación/honorarios/depósito)."""
+    """True si el texto parece un cobro/saldo de operación (locación/depósito/etc.)."""
     return bool(_RE_COBRO_LOCACION_LIBRO.search(concepto or ''))
 
 
+def _es_ingreso_caja(mov):
+    tipo = (getattr(mov, 'tipo', None) or '').strip().upper()
+    return tipo in ('IN', 'I', 'INGRESO')
+
+
 def _movimiento_excluido_libro_oficina(mov, propiedad=None):
-    """True si el movimiento no debe figurar en ningún / este libro de oficina."""
+    """
+    True si el movimiento no debe figurar en el libro de oficina.
+    El libro solo muestra gastos (egresos) y liquidaciones: ningún ingreso de caja.
+    """
     try:
         mid = int(getattr(mov, 'id', 0) or 0)
     except (TypeError, ValueError):
@@ -96,11 +107,9 @@ def _movimiento_excluido_libro_oficina(mov, propiedad=None):
         return True
     if propiedad is not None and _movimiento_ajeno_al_libro(mov, propiedad):
         return True
-    # Ingresos tipo recibo de locación (aunque falte «Operación #N» en el texto).
-    tipo = (getattr(mov, 'tipo', None) or '').strip().upper()
-    if tipo in ('IN', 'I', 'INGRESO'):
-        if _concepto_es_cobro_locacion_libro(getattr(mov, 'concepto', None)):
-            return True
+    # Solo gastos + liquidaciones: los ingresos de caja no van al libro.
+    if _es_ingreso_caja(mov):
+        return True
     return False
 
 
@@ -2076,16 +2085,10 @@ def _fila_libro_desde_movimiento(mov, monto_prop_por_reserva=None, cotiz_por_res
     if _concepto_es_operacion_anulada(conc_chk):
         return None
 
-    # Cobros de operación/contrato: no listar el bruto de caja.
-    # El libro usa liquidaciones confirmadas (_filas_liquidaciones_confirmadas_libro).
+    # El libro del depto solo lleva gastos (egresos) y liquidaciones.
+    # Ningún ingreso de caja (saldos, depósitos, operaciones, cobros).
     if not es_egreso:
-        if re.search(r'Contrato\s*#?\s*\d+', conc_chk, re.IGNORECASE):
-            return None
-        if re.search(r'Operaci[oó]n\s*#?\s*\d+', conc_chk, re.IGNORECASE):
-            return None
-        # Cobros sin «Operación #» en el texto (ej. «Total Locación…; Depósito Garantía»).
-        if _concepto_es_cobro_locacion_libro(conc_chk):
-            return None
+        return None
 
     # Egresos de pago de liquidación al propietario: el alquiler ya se acredita
     # por la fila de liquidación confirmada; no duplicar como gasto.
