@@ -33,7 +33,7 @@
     </div>
     <div class="print-only-header print-header-agenda d-none mb-2">
         <h2 class="h5 mb-0">Agenda de salidas — {{ fecha_obj|date:"d/m/Y" }}</h2>
-        <p class="mb-0 small">Ordenadas por apellido del propietario · Total en agenda: <span class="print-agenda-count">{{ cantidad_agenda }}</span>{% if tipo_filtro and tipo_filtro != 'todos' %} · Filtro: {{ tipo_filtro }}{% endif %}</p>
+        <p class="mb-0 small">Ordenadas por día y hora · Total en agenda: <span class="print-agenda-count">{{ cantidad_agenda }}</span>{% if tipo_filtro and tipo_filtro != 'todos' %} · Filtro: {{ tipo_filtro }}{% endif %}</p>
     </div>
 
     <form method="get" class="card card-body mb-3 no-print">
@@ -186,7 +186,7 @@
         <div class="card-header bg-danger text-white d-flex justify-content-between align-items-center flex-wrap gap-2">
             <div>
                 <strong><i class="fas fa-calendar-check me-1"></i> Agenda de salidas cargadas</strong>
-                <span class="ms-2 small opacity-75">Se arma a medida que guardás día y/o hora · ordenadas por apellido del propietario</span>
+                <span class="ms-2 small opacity-75">Se arma a medida que guardás día y/o hora · ordenadas por día y hora</span>
             </div>
             <div class="d-flex align-items-center gap-2">
                 <button type="button" class="btn btn-sm btn-light no-print" onclick="imprimirListadoSalidas('agenda')" title="Imprimir agenda">
