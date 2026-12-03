@@ -95,30 +95,49 @@ def _totales_gastos_por_categoria_ids(gastos_qs):
     return {row['categoria_id']: row['total'] or Decimal('0') for row in ag}
 
 
-def _totales_liquidacion_vendedores(sucursal, anio, mes):
+def _desglose_liquidacion_vendedores(sucursal, anio, mes):
     """
-    Lo liquidado a cada productor en el mes: sueldo básico + comisiones
-    (misma regla que Oficina → Liquidación productores, incl. flag «no suma si supera»).
+    Lo liquidado a cada productor, partido para el cierre:
+    - comisiones → bloque «COMISIONES VENDEDORES»
+    - basicos → bloque «SUELDOS»
+    Evita que un mes sin comisión (solo básico) figure como comisión
+    (ej. Funes $100.000 en noviembre siendo el sueldo, no un cobro de octubre).
     """
     from inmobiliaria.oficina_liquidacion_productores import (
+        _desglose_fila_liquidacion_vendedor,
         cierre_liquidacion_productores,
         construir_liquidacion_productores,
-        totales_vendedores_desde_cierre,
+        desglose_totales_vendedores_desde_cierre,
     )
 
     cierre = cierre_liquidacion_productores(sucursal, anio, mes)
     if cierre:
-        return totales_vendedores_desde_cierre(cierre)
+        return desglose_totales_vendedores_desde_cierre(cierre)
 
     data = construir_liquidacion_productores(sucursal, anio, mes)
-    out = {}
+    comisiones = {}
+    basicos = {}
     for fila in data.get('filas') or ():
         v = fila.get('vendedor')
         if not v:
             continue
-        monto = Decimal(str(fila.get('total') or 0)).quantize(Decimal('0.01'))
-        if monto != 0:
-            out[v.id] = monto
+        parts = _desglose_fila_liquidacion_vendedor(fila)
+        if parts['comisiones'] != 0:
+            comisiones[v.id] = parts['comisiones']
+        if parts['basico'] != 0:
+            basicos[v.id] = parts['basico']
+    return {'comisiones': comisiones, 'basicos': basicos}
+
+
+def _totales_liquidacion_vendedores(sucursal, anio, mes):
+    """Compat: vid → total liquidado (comisiones + básico)."""
+    d = _desglose_liquidacion_vendedores(sucursal, anio, mes)
+    out = {}
+    for vid in set(d.get('comisiones') or ()) | set(d.get('basicos') or ()):
+        out[vid] = (
+            Decimal(str((d.get('comisiones') or {}).get(vid, 0) or 0))
+            + Decimal(str((d.get('basicos') or {}).get(vid, 0) or 0))
+        ).quantize(Decimal('0.01'))
     return out
 
 
@@ -789,14 +808,18 @@ def construir_resumen_cierre(sucursal, anio, mes):
         )
 
     try:
-        # Comisiones vendedores del cierre = lo liquidado (básico + comisiones).
-        liquidacion_vendedores = _totales_liquidacion_vendedores(sucursal, anio, mes)
+        # Comisiones ≠ básico: el básico va a SUELDOS; acá solo lo liquidado
+        # como comisión del mes (fecha_operacion), no cobros de meses anteriores.
+        desglose_liq = _desglose_liquidacion_vendedores(sucursal, anio, mes)
+        liquidacion_comisiones = desglose_liq.get('comisiones') or {}
+        liquidacion_basicos = desglose_liq.get('basicos') or {}
     except Exception:
         logger.exception(
             'resumen_cierre: falló liquidación productores (sucursal_id=%s)',
             getattr(sucursal, 'pk', None),
         )
-        liquidacion_vendedores = {}
+        liquidacion_comisiones = {}
+        liquidacion_basicos = {}
     honorarios_map, total_fondo_mant, total_fondos_cochera = _honorarios_por_etiqueta(
         sucursal, fecha_desde, fecha_hasta
     )
@@ -928,8 +951,14 @@ def construir_resumen_cierre(sucursal, anio, mes):
         hijos = _hijos_activos(raiz)
         for hijo in hijos:
             if nombre_raiz == 'Comisiones vendedores' and hijo.vendedor_id:
-                # Liquidado = básico + comisiones (Liquidación productores).
-                monto = liquidacion_vendedores.get(hijo.vendedor_id, Decimal('0'))
+                # Solo comisiones del mes (Liquidación productores), no el básico.
+                monto = liquidacion_comisiones.get(hijo.vendedor_id, Decimal('0'))
+            elif nombre_raiz == 'Sueldos' and hijo.vendedor_id:
+                # Básico liquidado del mes; si no hay, queda el GastoOficina.
+                basico_liq = liquidacion_basicos.get(hijo.vendedor_id, Decimal('0'))
+                monto_gasto = totales_por_cat.get(hijo.id, Decimal('0'))
+                monto = basico_liq if basico_liq else monto_gasto
+                cats_egresos_ids.add(hijo.id)
             else:
                 monto = totales_por_cat.get(hijo.id, Decimal('0'))
                 cats_egresos_ids.add(hijo.id)
@@ -939,7 +968,15 @@ def construir_resumen_cierre(sucursal, anio, mes):
 
         if nombre_raiz == 'Comisiones vendedores':
             usados = {h.vendedor_id for h in hijos if h.vendedor_id}
-            for vid, monto in liquidacion_vendedores.items():
+            for vid, monto in liquidacion_comisiones.items():
+                if vid in usados or monto <= 0:
+                    continue
+                v = vendedores_map.get(vid)
+                nombre = str(v) if v else f'Vendedor #{vid}'
+                filas.append({'nombre': nombre, 'monto': monto})
+        elif nombre_raiz == 'Sueldos':
+            usados = {h.vendedor_id for h in hijos if h.vendedor_id}
+            for vid, monto in liquidacion_basicos.items():
                 if vid in usados or monto <= 0:
                     continue
                 v = vendedores_map.get(vid)

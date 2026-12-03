@@ -1502,11 +1502,69 @@ def cuadro_desde_cierre(cierre):
     return _desde_json(cierre.cuadro or {})
 
 
-def totales_vendedores_desde_cierre(cierre):
+def _desglose_fila_liquidacion_vendedor(fila):
+    """
+    Parte el liquidado del mes en comisiones vs básico.
+    Así el cierre de oficina no mete el sueldo básico en «COMISIONES VENDEDORES»
+    (ej. Funes $100.000 en noviembre = solo básico, sin comisión de ese mes).
+    """
+    total = _d(fila.get('total'))
+    basico = _d(fila.get('basico_en_total'))
+    if basico < 0:
+        basico = _d(0)
+    if basico > total:
+        basico = total
+    comisiones = (total - basico).quantize(Decimal('0.01'))
+    if comisiones < 0:
+        comisiones = _d(0)
     return {
-        int(vid): Decimal(str(monto))
-        for vid, monto in (cierre.totales_vendedores or {}).items()
+        'comisiones': comisiones,
+        'basico': basico,
+        'total': total.quantize(Decimal('0.01')),
     }
+
+
+def desglose_totales_vendedores_desde_cierre(cierre):
+    """
+    {comisiones: {vid: $}, basicos: {vid: $}}.
+    Formato viejo del JSON (vid → monto) se trata todo como comisiones
+    para no alterar meses ya cerrados.
+    """
+    comisiones = {}
+    basicos = {}
+    for vid_raw, val in (cierre.totales_vendedores or {}).items():
+        try:
+            vid = int(vid_raw)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(val, dict):
+            c = _d(val.get('comisiones'))
+            b = _d(val.get('basico') if val.get('basico') is not None else val.get('basico_en_total'))
+            t = _d(val.get('total'))
+            if c == 0 and b == 0 and t != 0:
+                # Dict incompleto: conservar el total bajo comisiones (legacy).
+                comisiones[vid] = t
+                continue
+            if c != 0:
+                comisiones[vid] = c
+            if b != 0:
+                basicos[vid] = b
+        else:
+            monto = _d(val)
+            if monto != 0:
+                comisiones[vid] = monto
+    return {'comisiones': comisiones, 'basicos': basicos}
+
+
+def totales_vendedores_desde_cierre(cierre):
+    """Compat: vid → total liquidado (comisiones + básico)."""
+    d = desglose_totales_vendedores_desde_cierre(cierre)
+    out = {}
+    for vid in set(d['comisiones']) | set(d['basicos']):
+        out[vid] = (
+            d['comisiones'].get(vid, _d(0)) + d['basicos'].get(vid, _d(0))
+        ).quantize(Decimal('0.01'))
+    return out
 
 
 @transaction.atomic
@@ -1520,9 +1578,16 @@ def cerrar_liquidacion_productores(sucursal, anio, mes, usuario=None):
     totales = {}
     for fila in liq.get('filas') or ():
         v = fila.get('vendedor')
-        monto = _d(fila.get('total'))
-        if v and monto != 0:
-            totales[str(v.id)] = str(monto)
+        if not v:
+            continue
+        parts = _desglose_fila_liquidacion_vendedor(fila)
+        if parts['total'] == 0:
+            continue
+        totales[str(v.id)] = {
+            'comisiones': str(parts['comisiones']),
+            'basico': str(parts['basico']),
+            'total': str(parts['total']),
+        }
     cierre = LiquidacionProductoresCierre.objects.create(
         sucursal=sucursal,
         anio=anio,

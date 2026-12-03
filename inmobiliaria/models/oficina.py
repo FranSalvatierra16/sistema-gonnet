@@ -540,7 +540,10 @@ class LiquidacionProductoresCierre(models.Model):
     cuadro = models.JSONField(default=dict)
     totales_vendedores = models.JSONField(
         default=dict,
-        help_text='vendedor_id → total liquidado (lo que usa el cierre de oficina).',
+        help_text=(
+            'vendedor_id → {comisiones, basico, total}. '
+            'Formato viejo: vendedor_id → monto (se interpreta como comisión).'
+        ),
     )
     fecha_cierre = models.DateTimeField(auto_now_add=True)
     usuario_cierre = models.ForeignKey(
