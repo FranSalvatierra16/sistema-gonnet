@@ -210,6 +210,15 @@ MAPA_NOMBRE_CONCEPTO_A_OFICINA = {
         'Mantenimiento deptos',
         'Roturas, faltantes y reposiciones',
     ),
+    # Concepto 11 (nombre de catálogo).
+    'limpieza de departamentos': (
+        'Mantenimiento deptos',
+        'Roturas, faltantes y reposiciones',
+    ),
+    'limpieza de departamento': (
+        'Mantenimiento deptos',
+        'Roturas, faltantes y reposiciones',
+    ),
 }
 
 # Conceptos donde solo lo cargado en caja SIN marcar «gasto de oficina» va a la ruta
@@ -352,6 +361,43 @@ def _importe_lineas_ruta_oficina(movimiento, ruta):
             continue
         total += abs(_importe_decimal_linea(linea.get('importe') or linea.get('monto') or 0))
     return total.quantize(Decimal('0.01'))
+
+
+def _descripcion_lineas_ruta_oficina(movimiento, ruta):
+    """
+    Nombre(s) de las líneas del cobro que mapean a la ruta de oficina.
+    En un recibo multi-concepto (ej. EDEA + concepto 11) no usar el primer
+    detalle del movimiento: eso ponía «EDEA» cuando el gasto era «Limpieza…».
+    """
+    lineas = _parse_lineas_concepto_movimiento(movimiento)
+    if not lineas:
+        return ''
+    nombres = []
+    for linea in lineas:
+        if not isinstance(linea, dict):
+            continue
+        if _ruta_oficina_para_linea_concepto(linea) != ruta:
+            continue
+        nom = (
+            str(linea.get('nombre') or linea.get('concepto') or linea.get('descripcion') or '')
+            .strip()
+        )
+        if not nom:
+            lid = str(linea.get('id') or linea.get('codigo') or '').strip()
+            if lid and lid.isdigit():
+                try:
+                    from inmobiliaria.models import Concepto
+
+                    c = Concepto.objects.filter(pk=lid).only('nombre').first()
+                    nom = (c.nombre if c else '') or ''
+                    nom = nom.strip()
+                except Exception:
+                    nom = ''
+            if not nom and lid:
+                nom = f'Concepto {lid}'
+        if nom and nom not in nombres:
+            nombres.append(nom)
+    return '; '.join(nombres)
 
 
 def _ruta_oficina_desde_movimiento_caja(movimiento, concepto_id=None, concepto_nombre=None):
@@ -547,27 +593,15 @@ def vincular_movimiento_concepto_a_gasto_oficina(
     if not categoria:
         return None
 
-    existente = (
-        GastoOficina.objects.filter(movimiento_caja=movimiento)
-        .select_related('categoria', 'categoria__parent')
-        .first()
-    )
-    if existente:
-        # No reubicar categorías ajenas (evita arrastrar otros gastos a Veraz).
-        # Solo alinear fecha si ya está en la categoría correcta del mapa.
-        if existente.categoria_id == categoria.id:
-            if _categoria_es_gastos_bancarios(categoria):
-                dia = _fecha_dia_carga_movimiento(movimiento)
-            else:
-                dia = getattr(movimiento, 'fecha_transferencia', None) or _fecha_dia_carga_movimiento(movimiento)
-            if dia and existente.fecha != dia:
-                existente.fecha = dia
-                existente.save(update_fields=['fecha'])
-        return existente
-
-    desc = (descripcion or '').strip()
-    if not desc:
-        # Usar detalle después del nombre en el texto del movimiento
+    def _descripcion_gasto_desde_movimiento():
+        desc = (descripcion or '').strip()
+        if desc:
+            return desc
+        # Preferir el nombre de la línea mapeada (concepto 11 → Limpieza…),
+        # no el primer detalle del recibo (a menudo EDEA u otro cobro).
+        desc = _descripcion_lineas_ruta_oficina(movimiento, ruta)
+        if desc:
+            return desc
         raw = (movimiento.concepto or '').strip()
         if ' — ' in raw:
             partes = [p.strip() for p in raw.split(' — ') if p.strip()]
@@ -577,13 +611,53 @@ def vincular_movimiento_concepto_a_gasto_oficina(
                 desc = partes[1]
         if not desc:
             try:
-                det = (movimiento.listado_detalle_l1 or '').strip()
-                if det and det != '—':
-                    desc = det
+                # Solo si el movimiento es de un único concepto mapeado.
+                lineas = _parse_lineas_concepto_movimiento(movimiento)
+                if not lineas or len(lineas) == 1:
+                    det = (movimiento.listado_detalle_l1 or '').strip()
+                    if det and det != '—':
+                        desc = det
+            except Exception:
+                pass
+        if not desc:
+            try:
+                nom = (movimiento.nombre_concepto_catalogo or '').strip()
+                if nom:
+                    desc = nom
             except Exception:
                 pass
         if not desc:
             desc = categoria.nombre
+        return desc
+
+    existente = (
+        GastoOficina.objects.filter(movimiento_caja=movimiento)
+        .select_related('categoria', 'categoria__parent')
+        .first()
+    )
+    if existente:
+        # No reubicar categorías ajenas (evita arrastrar otros gastos a Veraz).
+        # Solo alinear fecha/descripción si ya está en la categoría correcta del mapa.
+        if existente.categoria_id == categoria.id:
+            updates = []
+            if _categoria_es_gastos_bancarios(categoria):
+                dia = _fecha_dia_carga_movimiento(movimiento)
+            else:
+                dia = getattr(movimiento, 'fecha_transferencia', None) or _fecha_dia_carga_movimiento(movimiento)
+            if dia and existente.fecha != dia:
+                existente.fecha = dia
+                updates.append('fecha')
+            obs = (existente.observaciones or '')
+            if 'Vinculado automáticamente' in obs:
+                desc_ok = (_descripcion_gasto_desde_movimiento() or '').strip()[:255]
+                if desc_ok and (existente.descripcion or '').strip() != desc_ok:
+                    existente.descripcion = desc_ok
+                    updates.append('descripcion')
+            if updates:
+                existente.save(update_fields=updates)
+        return existente
+
+    desc = _descripcion_gasto_desde_movimiento()
 
     monto_base = _importe_lineas_ruta_oficina(movimiento, ruta)
     if monto_base is not None and monto_base <= Decimal('0'):
@@ -1071,6 +1145,43 @@ def realinear_fecha_gastos_bancarios_al_dia_de_carga(sucursal, fecha_desde, fech
     return n
 
 
+def _realinear_descripciones_gastos_auto_vinculados(sucursal, fecha_desde, fecha_hasta):
+    """
+    Corrige descripciones de gastos auto-vinculados que tomaron el primer
+    concepto del recibo (ej. EDEA) en lugar del concepto mapeado (ej. 11 Limpieza).
+    """
+    if not sucursal or not fecha_desde or not fecha_hasta:
+        return 0
+    qs = (
+        GastoOficina.objects.filter(
+            sucursal=sucursal,
+            fecha__gte=fecha_desde,
+            fecha__lte=fecha_hasta,
+            movimiento_caja__isnull=False,
+            observaciones__icontains='Vinculado automáticamente',
+        )
+        .select_related('movimiento_caja', 'categoria', 'categoria__parent')
+    )
+    n = 0
+    for g in list(qs):
+        mov = g.movimiento_caja
+        if not mov:
+            continue
+        ruta = _ruta_oficina_desde_movimiento_caja(mov)
+        if not ruta:
+            continue
+        cat = resolver_categoria_oficina_por_ruta(sucursal, ruta[0], ruta[1])
+        if not cat or g.categoria_id != cat.id:
+            continue
+        desc = (_descripcion_lineas_ruta_oficina(mov, ruta) or '').strip()[:255]
+        if not desc or (g.descripcion or '').strip() == desc:
+            continue
+        g.descripcion = desc
+        g.save(update_fields=['descripcion'])
+        n += 1
+    return n
+
+
 def sincronizar_gastos_oficina_desde_conceptos_caja(sucursal, fecha_desde, fecha_hasta):
     """
     Backfill: movimientos de caja del período con conceptos mapeados (ej. veraz/130)
@@ -1101,6 +1212,13 @@ def sincronizar_gastos_oficina_desde_conceptos_caja(sucursal, fecha_desde, fecha
         _limpiar_gastos_mapeados_incorrectos(sucursal, fecha_desde, fecha_hasta)
     except Exception:
         pass
+    try:
+        _realinear_descripciones_gastos_auto_vinculados(sucursal, fecha_desde, fecha_hasta)
+    except Exception:
+        logger.exception(
+            'sincronizar: falló realinear descripciones auto-vinculadas (sucursal_id=%s)',
+            getattr(sucursal, 'pk', None),
+        )
 
     q_concepto = _q_movimientos_concepto_mapeado_oficina()
 
