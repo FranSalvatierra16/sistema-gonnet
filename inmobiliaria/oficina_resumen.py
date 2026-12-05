@@ -127,7 +127,11 @@ def _desglose_liquidacion_vendedores(sucursal, anio, mes):
             or f'{(v.apellido or "").strip()}, {(v.nombre or "").strip()}'.strip(', ')
             or str(v)
         )
-        if parts['comisiones'] != 0:
+        # Discriminar por actividad del mes (fila.comisiones), no por el residual
+        # total−básico: con el tilde «no suma si superan», si comis < piso el pago
+        # es solo el piso y residual=0 → mal caían en SUELDOS (Sebastián/Gerónimo).
+        comis_mes = Decimal(str(fila.get('comisiones') or 0)).quantize(Decimal('0.01'))
+        if comis_mes != 0:
             comisiones[v.id] = parts['total']
         elif parts['basico'] != 0:
             basicos[v.id] = parts['basico']
@@ -205,14 +209,19 @@ def aplicar_desglose_productores_en_resumen(resumen, sucursal, anio, mes):
                 (nombres.get(vid) or '').strip().lower()
                 for vid in vids_basico
             }
+            nombres_comisiones = {
+                (nombres.get(vid) or '').strip().lower()
+                for vid in comisiones
+            }
             filas_keep = []
             for f in (bloque.get('filas') or []):
                 nom = (f.get('nombre') or '').strip()
-                if nom.lower() in nombres_basico:
+                nom_l = nom.lower()
+                if nom_l in nombres_basico:
                     continue
-                # Si el nombre coincide con un productor de comisiones, era el
-                # básico mal metido en otro bloque: no lo dupliques en SUELDOS
-                # salvo que esté en basicos.
+                # Productor que va en COMISIONES: no dejarlo también en SUELDOS.
+                if nom_l in nombres_comisiones:
+                    continue
                 filas_keep.append({
                     'nombre': nom,
                     'monto': Decimal(str(f.get('monto') or 0)).quantize(Decimal('0.01')),
@@ -1095,10 +1104,14 @@ def construir_resumen_cierre(sucursal, anio, mes):
                 # Solo comisiones del mes (Liquidación productores), no el básico.
                 monto = liquidacion_comisiones.get(hijo.vendedor_id, Decimal('0'))
             elif nombre_raiz == 'Sueldos' and hijo.vendedor_id:
-                # Básico liquidado del mes; si no hay, queda el GastoOficina.
-                basico_liq = liquidacion_basicos.get(hijo.vendedor_id, Decimal('0'))
-                monto_gasto = totales_por_cat.get(hijo.id, Decimal('0'))
-                monto = basico_liq if basico_liq else monto_gasto
+                # Si tuvo comisión del mes, el total a cobrar va en COMISIONES.
+                if hijo.vendedor_id in liquidacion_comisiones:
+                    monto = Decimal('0')
+                else:
+                    # Solo básico (sin comisión) → SUELDOS; si no hay, GastoOficina.
+                    basico_liq = liquidacion_basicos.get(hijo.vendedor_id, Decimal('0'))
+                    monto_gasto = totales_por_cat.get(hijo.id, Decimal('0'))
+                    monto = basico_liq if basico_liq else monto_gasto
                 cats_egresos_ids.add(hijo.id)
             else:
                 monto = totales_por_cat.get(hijo.id, Decimal('0'))
