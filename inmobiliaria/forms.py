@@ -1028,8 +1028,9 @@ class BuscarPropiedadesForm(forms.Form):
         })
     )
     ambientes = forms.ChoiceField(
-        required=True,
+        required=False,
         choices=[
+            ('', 'Todos'),
             ('1', '1 Ambiente'),
             ('2', '2 Ambientes'),
             ('3', '3 Ambientes'),
@@ -1039,6 +1040,17 @@ class BuscarPropiedadesForm(forms.Form):
         widget=forms.Select(attrs={
             'class': 'form-control'
         })
+    )
+    ficha = forms.CharField(
+        required=False,
+        label='Ficha',
+        widget=forms.TextInput(attrs={
+            'class': 'form-control',
+            'placeholder': 'Nº ficha',
+            'inputmode': 'numeric',
+            'autocomplete': 'off',
+            'style': 'min-width: 110px; max-width: 140px;',
+        }),
     )
     ver_todas = forms.BooleanField(
         required=False, 

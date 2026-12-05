@@ -6672,8 +6672,18 @@ def buscar_propiedades_reserva(request):
         if vista:
             propiedades = propiedades.filter(vista__in=vista)
 
+        ficha_raw = (form.cleaned_data.get('ficha') or '').strip()
+        ficha_id = None
+        if ficha_raw:
+            try:
+                ficha_id = int(ficha_raw)
+            except (TypeError, ValueError):
+                ficha_id = None
+        if ficha_id is not None:
+            propiedades = propiedades.filter(pk=ficha_id)
+
         ambientes = form.cleaned_data.get('ambientes')
-        if ambientes:
+        if ambientes and ficha_id is None:
             propiedades = propiedades.filter(ambientes=ambientes)
 
         valoracion = form.cleaned_data.get('valoracion')
@@ -20184,8 +20194,19 @@ def buscar_propiedades(request):
         if vista:
             propiedades = propiedades.filter(vista__in=vista)
 
+        ficha_raw = (form.cleaned_data.get('ficha') or '').strip()
+        ficha_id = None
+        if ficha_raw:
+            try:
+                ficha_id = int(ficha_raw)
+            except (TypeError, ValueError):
+                ficha_id = None
+        if ficha_id is not None:
+            propiedades = propiedades.filter(pk=ficha_id)
+
         ambientes = form.cleaned_data.get('ambientes')
-        if ambientes:
+        # Con ficha concreta no forzar ambientes: la unidad ya está identificada.
+        if ambientes and ficha_id is None:
             propiedades = propiedades.filter(ambientes=ambientes)
 
         valoracion = form.cleaned_data.get('valoracion')
