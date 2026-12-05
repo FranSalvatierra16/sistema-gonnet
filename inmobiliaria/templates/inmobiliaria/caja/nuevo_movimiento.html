@@ -189,9 +189,14 @@
 {% block content %}
 <div class="container-fluid mt-3">
     <div class="card">
-        <div class="card-header">
-            <h3>{% if editando_movimiento %}Editar Movimiento #{{ edit_id }}{% else %}Nuevo Movimiento de Caja{% endif %}</h3>
-            <h5>Caja N°: {{ caja.numero }}</h5>
+        <div class="card-header d-flex justify-content-between align-items-start flex-wrap gap-2">
+            <div>
+                <h3 class="mb-1">{% if editando_movimiento %}Editar Movimiento #{{ edit_id }}{% else %}Nuevo Movimiento de Caja{% endif %}</h3>
+                <h5 class="mb-0">Caja N°: {{ caja.numero }}</h5>
+            </div>
+            <a href="{% url 'inmobiliaria:detalle_caja' caja.numero %}" class="btn btn-outline-primary">
+                Ir a caja
+            </a>
         </div>
         <div class="card-body">
             <form method="POST" id="formMovimiento">
