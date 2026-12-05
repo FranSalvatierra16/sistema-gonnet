@@ -768,8 +768,14 @@ def _incluir_liquidacion_honorarios_positivos(liq):
     return _liquidacion_tuvo_caratula_confirmada(liq)
 
 
-def _filas_reversion_honorarios_liquidacion(liq, base):
-    """Asientos negativos al anular operación con carátula confirmada."""
+def _filas_reversion_honorarios_liquidacion(liq, base, reversion_oficina_emitida=None):
+    """Asientos negativos al anular operación con carátula confirmada.
+
+    Si el monto sale de la carátula/reserva (liq_monto_*), se emite una sola
+    anulación por operación — aunque haya varias liquidaciones canceladas
+    (p.ej. operación dividida). Sin ese override, cada liquidación revierte
+    su propio importe.
+    """
     anulada, when_dt = _operacion_anulada_desde_liquidacion(liq)
     if not anulada:
         return []
@@ -780,12 +786,25 @@ def _filas_reversion_honorarios_liquidacion(liq, base):
     fecha_rev = _fecha_reversion_honorarios(liq, when_dt)
     filas = []
     nota = 'Anulación operación'
+    emitida = reversion_oficina_emitida if reversion_oficina_emitida is not None else set()
+    op_key = (base.get('operacion_kind'), base.get('operacion_pk'))
+
+    def _emitir_si_corresponde(tipo, usando_override):
+        """True si hay que emitir la fila; marca el set cuando el monto es de carátula."""
+        if not usando_override:
+            return True
+        key = (*op_key, tipo)
+        if key in emitida:
+            return False
+        emitida.add(key)
+        return True
 
     monto_inm = Decimal(str(liq.monto_inmobiliaria or 0))
     res = getattr(liq, 'reserva', None)
-    if res is not None and getattr(res, 'liq_monto_inmobiliaria', None) is not None:
+    override_inm = res is not None and getattr(res, 'liq_monto_inmobiliaria', None) is not None
+    if override_inm:
         monto_inm = Decimal(str(res.liq_monto_inmobiliaria)).quantize(Decimal('0.01'))
-    if monto_inm > Decimal('0.01'):
+    if monto_inm > Decimal('0.01') and _emitir_si_corresponde('comision', override_inm):
         filas.append({
             **base,
             'tipo': 'comision',
@@ -796,14 +815,14 @@ def _filas_reversion_honorarios_liquidacion(liq, base):
             'es_reversion': True,
         })
 
-    f_entrada = _fecha_entrada_liquidacion(liq)
     monto_coch = Decimal(str(liq.monto_cochera or 0))
-    if res is not None and getattr(res, 'liq_monto_cochera', None) is not None:
+    override_coch = res is not None and getattr(res, 'liq_monto_cochera', None) is not None
+    if override_coch:
         monto_coch = (
             Decimal(str(res.liq_monto_cochera or 0))
             + Decimal(str(getattr(res, 'liq_monto_cochera_inquilino', None) or 0))
         ).quantize(Decimal('0.01'))
-    if monto_coch > Decimal('0.01'):
+    if monto_coch > Decimal('0.01') and _emitir_si_corresponde('cochera', override_coch):
         filas.append({
             **base,
             'tipo': 'cochera',
@@ -815,9 +834,10 @@ def _filas_reversion_honorarios_liquidacion(liq, base):
         })
 
     monto_fondo = Decimal(str(liq.monto_fondo_mantenimiento or 0))
-    if res is not None and getattr(res, 'liq_monto_fondo', None) is not None:
+    override_fondo = res is not None and getattr(res, 'liq_monto_fondo', None) is not None
+    if override_fondo:
         monto_fondo = Decimal(str(res.liq_monto_fondo or 0)).quantize(Decimal('0.01'))
-    if monto_fondo > Decimal('0.01'):
+    if monto_fondo > Decimal('0.01') and _emitir_si_corresponde('fondo', override_fondo):
         filas.append({
             **base,
             'tipo': 'fondo',
@@ -924,6 +944,7 @@ def _filas_honorarios_desde_liquidaciones(liquidaciones):
     # Si la carátula define el monto de oficina, emitirlo una sola vez por operación.
     # Si no, cada liquidación aporta su propio importe (liquidaciones parciales).
     override_oficina_emitido = set()  # (op_kind, op_pk, tipo)
+    reversion_oficina_emitida = set()  # idem para anulaciones (evitar −monto × N liqs)
 
     for liq in liquidaciones:
         prop = liq.propiedad
@@ -1036,7 +1057,9 @@ def _filas_honorarios_desde_liquidaciones(liquidaciones):
             if fila:
                 filas.append(fila)
 
-        filas.extend(_filas_reversion_honorarios_liquidacion(liq, base))
+        filas.extend(
+            _filas_reversion_honorarios_liquidacion(liq, base, reversion_oficina_emitida)
+        )
 
     return filas
 
