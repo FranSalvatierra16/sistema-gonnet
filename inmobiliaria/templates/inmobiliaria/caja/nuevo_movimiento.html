@@ -644,8 +644,8 @@
                             </div>
                             <div class="col-md-3">
                                 <label class="form-label">Transferencia</label>
-                                <input type="text" name="monto_deposito" class="form-control monto input-monto-ar" inputmode="decimal" autocomplete="off" value="" placeholder="0" aria-label="Importe transferencia" oninput="formatearMontoCaja(this)" onblur="formatearMontoCajaBlur(this)">
-                                <small class="text-muted">Podés cargar varios cupones abajo.</small>
+                                <input type="text" name="monto_deposito" id="monto_deposito" class="form-control monto input-monto-ar" inputmode="decimal" autocomplete="off" value="" placeholder="0" aria-label="Importe transferencia" oninput="formatearMontoCaja(this)" onblur="formatearMontoCajaBlur(this)">
+                                <small class="text-muted">Un importe acá, o varios cupones abajo (cuenta + fecha).</small>
                             </div>
                         </div>
                         <div class="row mb-3" id="bloque_montos_usd">
@@ -2148,15 +2148,39 @@ $(document).ready(function() {
 
     function actualizarSumaTransferencias() {
         var suma = 0;
+        var filasConMonto = 0;
         $('#lista_transferencias_movimiento .transferencia-monto').each(function() {
-            suma += parseMontoLocal($(this).val());
+            var m = parseMontoLocal($(this).val());
+            if (m > 0) filasConMonto += 1;
+            suma += m;
         });
         $('#suma_transferencias_label').text('$' + fmtMontoLocal(suma));
-        if (suma > 0) {
+        // Solo pisar el total si hay cupones con importe (si no, deja escribir libre en Transferencia).
+        if (filasConMonto > 0) {
             $('input[name="monto_deposito"]').val(fmtMontoLocal(suma));
             actualizarTotalVisible();
         }
         return suma;
+    }
+
+    function syncCuponDesdeMontoDeposito() {
+        var dep = parseMontoLocal($('input[name="monto_deposito"]').val());
+        var $filas = $('#lista_transferencias_movimiento .fila-transferencia');
+        if ($filas.length === 0) {
+            if (dep > 0) agregarFilaTransferencia({ monto: fmtMontoLocal(dep) });
+            return;
+        }
+        // Una sola fila: el total de Transferencia es ese cupón.
+        if ($filas.length === 1) {
+            var $m = $filas.first().find('.transferencia-monto');
+            var actual = parseMontoLocal($m.val());
+            if (dep > 0 || actual === 0) {
+                $m.val(dep > 0 ? fmtMontoLocal(dep) : '');
+            }
+            $('#suma_transferencias_label').text('$' + fmtMontoLocal(dep));
+            return;
+        }
+        // Varias filas: el total lo define la suma de cupones; no pisar acá.
     }
 
     function asegurarFilasTransferencia() {
@@ -2218,9 +2242,25 @@ $(document).ready(function() {
     $('#lista_transferencias_movimiento').on('input', '.transferencia-monto', function() {
         formatearMontoAlEscribir(this);
         actualizarSumaTransferencias();
+        actualizarTotalVisible();
+        actualizarVisibilidadMediosPago();
+    });
+    $('#lista_transferencias_movimiento').on('blur', '.transferencia-monto', function() {
+        formatearMontoAlSalir(this);
+        actualizarSumaTransferencias();
+        actualizarTotalVisible();
     });
     $('input[name="monto_deposito"]').on('input', function() {
+        formatearMontoAlEscribir(this);
+        $('#bloque_detalle_transferencia').removeClass('d-none');
+        asegurarFilasTransferencia();
+        syncCuponDesdeMontoDeposito();
         actualizarVisibilidadMediosPago();
+        actualizarTotalVisible();
+    });
+    $('input[name="monto_deposito"]').on('focus', function() {
+        $('#bloque_detalle_transferencia').removeClass('d-none');
+        asegurarFilasTransferencia();
     });
 
     $('#btn_agregar_cheque').on('click', function() {
@@ -2271,7 +2311,13 @@ $(document).ready(function() {
 
     // Total al cambiar importes — formateo miles en cada tecla
     $('#formMovimiento').on('input', '.monto, .input-monto-ar', function() {
-        if ($(this).hasClass('cheque-monto') || $(this).hasClass('cupon-monto') || $(this).hasClass('input-monto-corresponde')) return;
+        if (
+            $(this).hasClass('cheque-monto')
+            || $(this).hasClass('cupon-monto')
+            || $(this).hasClass('transferencia-monto')
+            || $(this).hasClass('input-monto-corresponde')
+            || this.name === 'monto_deposito'
+        ) return;
         formatearMontoAlEscribir(this);
         if (this.id !== 'monto_dolares_mov') {
             sincronizarUsdDesdeArs();
@@ -2281,7 +2327,13 @@ $(document).ready(function() {
         actualizarHintCorresponde();
     });
     $('#formMovimiento').on('blur', '.monto, .input-monto-ar', function() {
-        if ($(this).hasClass('cheque-monto') || $(this).hasClass('cupon-monto') || $(this).hasClass('input-monto-corresponde')) return;
+        if (
+            $(this).hasClass('cheque-monto')
+            || $(this).hasClass('cupon-monto')
+            || $(this).hasClass('transferencia-monto')
+            || $(this).hasClass('input-monto-corresponde')
+            || this.name === 'monto_deposito'
+        ) return;
         formatearMontoAlSalir(this);
         if (this.id !== 'monto_dolares_mov') {
             sincronizarUsdDesdeArs();
