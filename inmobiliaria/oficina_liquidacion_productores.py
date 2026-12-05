@@ -1526,7 +1526,14 @@ def _desglose_fila_liquidacion_vendedor(fila):
 
 def desglose_totales_vendedores_desde_cierre(cierre):
     """
-    {comisiones: {vid: $}, basicos: {vid: $}}.
+    {comisiones: {vid: $}, basicos: {vid: $}} para el resumen de cierre.
+
+    Regla de negocio:
+    - Si el productor tiene comisiones del mes → en COMISIONES va el total a cobrar
+      (comisiones + básico aplicado). Ej. Carla 1.904.288,87.
+    - Si solo tiene básico (sin comisión) → el básico va a SUELDOS.
+      Ej. Funes 100.000 en noviembre.
+
     Formato viejo del JSON (vid → monto) se trata todo como comisiones
     para no alterar meses ya cerrados.
     """
@@ -1542,12 +1549,12 @@ def desglose_totales_vendedores_desde_cierre(cierre):
             b = _d(val.get('basico') if val.get('basico') is not None else val.get('basico_en_total'))
             t = _d(val.get('total'))
             if c == 0 and b == 0 and t != 0:
-                # Dict incompleto: conservar el total bajo comisiones (legacy).
                 comisiones[vid] = t
                 continue
             if c != 0:
-                comisiones[vid] = c
-            if b != 0:
+                # Mostrar lo a cobrar completo, no solo la parte de comisiones.
+                comisiones[vid] = t if t != 0 else c
+            elif b != 0:
                 basicos[vid] = b
         else:
             monto = _d(val)

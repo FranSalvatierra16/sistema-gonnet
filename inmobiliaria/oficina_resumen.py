@@ -98,10 +98,11 @@ def _totales_gastos_por_categoria_ids(gastos_qs):
 def _desglose_liquidacion_vendedores(sucursal, anio, mes):
     """
     Lo liquidado a cada productor, partido para el cierre:
-    - comisiones → bloque «COMISIONES VENDEDORES»
-    - basicos → bloque «SUELDOS»
-    Evita que un mes sin comisión (solo básico) figure como comisión
-    (ej. Funes $100.000 en noviembre siendo el sueldo, no un cobro de octubre).
+
+    - Con comisiones del mes → «COMISIONES VENDEDORES» = total a cobrar
+      (comisiones + básico). Ej. Carla $1.904.288,87.
+    - Solo básico, sin comisión → «SUELDOS» (no inventar una comisión).
+      Ej. Funes $100.000 en noviembre.
     """
     from inmobiliaria.oficina_liquidacion_productores import (
         _desglose_fila_liquidacion_vendedor,
@@ -123,8 +124,8 @@ def _desglose_liquidacion_vendedores(sucursal, anio, mes):
             continue
         parts = _desglose_fila_liquidacion_vendedor(fila)
         if parts['comisiones'] != 0:
-            comisiones[v.id] = parts['comisiones']
-        if parts['basico'] != 0:
+            comisiones[v.id] = parts['total']
+        elif parts['basico'] != 0:
             basicos[v.id] = parts['basico']
     return {'comisiones': comisiones, 'basicos': basicos}
 
@@ -808,8 +809,8 @@ def construir_resumen_cierre(sucursal, anio, mes):
         )
 
     try:
-        # Comisiones ≠ básico: el básico va a SUELDOS; acá solo lo liquidado
-        # como comisión del mes (fecha_operacion), no cobros de meses anteriores.
+        # Productores con comisión → total a cobrar en COMISIONES.
+        # Solo básico (sin comisión del mes) → SUELDOS.
         desglose_liq = _desglose_liquidacion_vendedores(sucursal, anio, mes)
         liquidacion_comisiones = desglose_liq.get('comisiones') or {}
         liquidacion_basicos = desglose_liq.get('basicos') or {}
