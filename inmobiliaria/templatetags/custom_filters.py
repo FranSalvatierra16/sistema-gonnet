@@ -9,6 +9,39 @@ register = template.Library()
 _abs = builtins.abs
 
 
+_DIAS_SEMANA_ES = (
+    'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo',
+)
+
+
+@register.filter
+def dia_semana_es(value):
+    """Devuelve el día de la semana en español (Lunes…Domingo) para una fecha."""
+    if not value:
+        return ''
+    try:
+        return _DIAS_SEMANA_ES[value.weekday()]
+    except (AttributeError, IndexError, TypeError):
+        return ''
+
+
+@register.filter
+def fecha_con_dia(value, fmt='d/m/Y'):
+    """Fecha con día al lado, ej. «Lunes 05/12/2026»."""
+    if not value:
+        return '—'
+    try:
+        from django.template.defaultfilters import date as date_filter
+
+        dia = dia_semana_es(value)
+        fecha = date_filter(value, fmt)
+        if dia and fecha:
+            return f'{dia} {fecha}'
+        return fecha or '—'
+    except Exception:
+        return '—'
+
+
 @register.filter
 def format_price(value, arg=None):
     """

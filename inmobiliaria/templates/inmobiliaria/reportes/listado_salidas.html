@@ -29,11 +29,11 @@
     </div>
 
     <div class="print-only-header print-header-todo d-none mb-2">
-        <h2 class="h5 mb-0">Listado de Salidas — {{ fecha_obj|date:"d/m/Y" }}</h2>
+        <h2 class="h5 mb-0">Listado de Salidas — {{ fecha_obj|fecha_con_dia }}</h2>
         <p class="mb-0 small">Total salidas: {{ cantidad_salidas }} · Suma depósitos: ${{ suma_depositos|format_price }}{% if tipo_filtro and tipo_filtro != 'todos' %} · Filtro: {{ tipo_filtro }}{% endif %}</p>
     </div>
     <div class="print-only-header print-header-agenda d-none mb-2">
-        <h2 class="h5 mb-0">Agenda de salidas — {{ fecha_obj|date:"d/m/Y" }}</h2>
+        <h2 class="h5 mb-0">Agenda de salidas — {{ fecha_obj|fecha_con_dia }}</h2>
         <p class="mb-0 small">Ordenadas por día y hora · Total en agenda: <span class="print-agenda-count">{{ cantidad_agenda }}</span>{% if tipo_filtro and tipo_filtro != 'todos' %} · Filtro: {{ tipo_filtro }}{% endif %}</p>
     </div>
 
@@ -60,7 +60,7 @@
                 </div>
             </div>
             <div class="col-md-4 text-md-end">
-                <div class="fw-semibold">Fecha: {{ fecha_obj|date:"d/m/Y" }}</div>
+                <div class="fw-semibold">Fecha: {{ fecha_obj|fecha_con_dia }}</div>
             </div>
             <div class="col-12">
                 <div class="btn-group mt-2" role="group" aria-label="Filtro por tipo">
@@ -76,7 +76,7 @@
     <div class="alert alert-secondary d-flex flex-wrap justify-content-between align-items-center gap-3 mb-3" id="resumen-salidas-busqueda">
         <div>
             <span class="text-muted me-2">Resultado de la búsqueda</span>
-            <strong>Fecha: {{ fecha_obj|date:"d/m/Y" }}</strong>
+            <strong>Fecha: {{ fecha_obj|fecha_con_dia }}</strong>
             <span class="mx-2">·</span>
             <strong>Total salidas: {{ cantidad_salidas }}</strong>
         </div>
@@ -129,8 +129,8 @@
                             <td>{{ s.direccion }}</td>
                             <td>{{ s.piso }}</td>
                             <td>{{ s.depto }}</td>
-                            <td>{{ s.desde|date:"d/m/Y" }}</td>
-                            <td>{{ s.hasta|date:"d/m/Y" }}</td>
+                            <td class="text-nowrap">{{ s.desde|fecha_con_dia }}</td>
+                            <td class="text-nowrap">{{ s.hasta|fecha_con_dia }}</td>
                             <td class="text-end">${{ s.deposito|format_price }}</td>
                             <td>{{ s.intervino }}</td>
                             <td>{{ s.llave }}</td>
@@ -211,7 +211,6 @@
                 <table class="table table-sm table-hover mb-0" id="tabla-agenda-salidas">
                     <thead class="table-light">
                         <tr>
-                            <th>Día</th>
                             <th>Fecha</th>
                             <th>Hora</th>
                             <th>Tipo</th>
@@ -231,8 +230,7 @@
                         <tr data-agenda-id="{{ a.contrato_id }}"
                             data-fecha="{{ a.fecha_salida_iso }}"
                             data-hora="{% if a.hora and a.hora != '—' %}{{ a.hora }}{% endif %}">
-                            <td>{{ a.dia }}</td>
-                            <td>{{ a.fecha_salida|date:"d/m/Y" }}</td>
+                            <td class="text-nowrap"><strong>{{ a.dia }}</strong> {{ a.fecha_salida|date:"d/m/Y" }}</td>
                             <td>{% if a.hora %}{{ a.hora }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
                             <td>{{ a.tipo_alquiler }}</td>
                             <td><strong>{{ a.carpeta }}</strong></td>
@@ -247,7 +245,7 @@
                         </tr>
                         {% empty %}
                         <tr id="agenda-vacia">
-                            <td colspan="13" class="text-center text-muted py-3">
+                            <td colspan="12" class="text-center text-muted py-3">
                                 Todavía no hay salidas con día u hora cargados en este período.
                             </td>
                         </tr>
@@ -375,7 +373,7 @@ function imprimirListadoSalidas(modo) {
             if (!tbody.querySelector('tr[data-agenda-id]')) {
                 var trPast = document.createElement('tr');
                 trPast.id = 'agenda-vacia';
-                trPast.innerHTML = '<td colspan="13" class="text-center text-muted py-3">Todavía no hay salidas con día u hora cargados en este período.</td>';
+                trPast.innerHTML = '<td colspan="12" class="text-center text-muted py-3">Todavía no hay salidas con día u hora cargados en este período.</td>';
                 tbody.appendChild(trPast);
             }
             actualizarContadorAgenda();
@@ -386,16 +384,17 @@ function imprimirListadoSalidas(modo) {
             if (!tbody.querySelector('tr[data-agenda-id]')) {
                 var trV = document.createElement('tr');
                 trV.id = 'agenda-vacia';
-                trV.innerHTML = '<td colspan="13" class="text-center text-muted py-3">Todavía no hay salidas con día u hora cargados en este período.</td>';
+                trV.innerHTML = '<td colspan="12" class="text-center text-muted py-3">Todavía no hay salidas con día u hora cargados en este período.</td>';
                 tbody.appendChild(trV);
             }
             actualizarContadorAgenda();
             return;
         }
 
+        var fechaTxt = ag.fecha_salida_display || fmtFechaDisplay(ag.fecha_salida) || '—';
+        var diaTxt = ag.dia || '';
         var html =
-            '<td>' + (ag.dia || '—') + '</td>' +
-            '<td>' + (ag.fecha_salida_display || fmtFechaDisplay(ag.fecha_salida) || '—') + '</td>' +
+            '<td class="text-nowrap"><strong>' + (diaTxt || '—') + '</strong> ' + fechaTxt + '</td>' +
             '<td>' + (ag.hora_salida ? ag.hora_salida : '<span class="text-muted">—</span>') + '</td>' +
             '<td>' + (ag.tipo_alquiler || '') + '</td>' +
             '<td><strong>' + (ag.carpeta || '—') + '</strong></td>' +
