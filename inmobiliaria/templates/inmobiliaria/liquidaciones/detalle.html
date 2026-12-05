@@ -641,6 +641,85 @@
             </div>
             {% endif %}
 
+            {% if puede_volver_a_pagar %}
+            <div class="row mt-3 mb-4">
+                <div class="col-12">
+                    <div class="card shadow border-warning">
+                        <div class="card-header bg-warning">
+                            <h5 class="mb-0"><i class="fas fa-redo me-2"></i>Volver a pagar (nivel 5+)</h5>
+                        </div>
+                        <div class="card-body">
+                            <p class="small text-muted mb-2">
+                                Genera un <strong>nuevo</strong> egreso de caja y un pago adicional.
+                                Los pagos anteriores <strong>no se eliminan</strong>.
+                            </p>
+                            {% if liquidacion.pagos.all %}
+                            <p class="small mb-1"><strong>Pagos ya registrados:</strong></p>
+                            <ul class="small mb-3">
+                                {% for pago in liquidacion.pagos.all %}
+                                <li>
+                                    {{ pago.fecha|date:"d/m/Y" }} — {{ pago.monto|format_importe_moneda:liquidacion.moneda }}
+                                    {% if pago.movimiento_caja_id and pago.movimiento_caja.caja_id %}
+                                    · <a href="{% url 'inmobiliaria:detalle_caja' pago.movimiento_caja.caja.numero %}">Caja #{{ pago.movimiento_caja.caja.numero }}</a>
+                                    {% endif %}
+                                </li>
+                                {% endfor %}
+                            </ul>
+                            {% endif %}
+                            <form method="POST" action="{% url 'inmobiliaria:procesar_liquidacion' liquidacion.id %}" id="form-volver-a-pagar-liquidacion"
+                                  onsubmit="return confirm('¿Registrar un NUEVO pago sin borrar los anteriores?');">
+                                {% csrf_token %}
+                                <input type="hidden" name="volver_a_pagar" value="1">
+                                <div class="alert alert-warning">
+                                    <strong>Monto de referencia:</strong>
+                                    <span id="monto-a-pagar" data-saldo="{{ liquidacion.monto_a_pagar }}">{{ liquidacion.monto_a_pagar|format_importe_moneda:liquidacion.moneda }}</span>
+                                    <div class="small mt-1">Podés pagar ese monto completo o una parte como pago adicional.</div>
+                                </div>
+                                <div class="row mb-3">
+                                    <div class="col-md-3">
+                                        <label class="form-label">Efectivo</label>
+                                        <input type="text" name="monto_efectivo" class="form-control input-monto-ar monto"
+                                               inputmode="numeric" autocomplete="off" value="" placeholder="0">
+                                    </div>
+                                    <div class="col-md-3">
+                                        <label class="form-label">Cheque</label>
+                                        <input type="text" name="monto_cheque" class="form-control input-monto-ar monto"
+                                               inputmode="numeric" autocomplete="off" value="" placeholder="0">
+                                    </div>
+                                    <div class="col-md-3">
+                                        <label class="form-label">Tarjeta</label>
+                                        <input type="text" name="monto_tarjeta" class="form-control input-monto-ar monto"
+                                               inputmode="numeric" autocomplete="off" value="" placeholder="0">
+                                    </div>
+                                    <div class="col-md-3">
+                                        <label class="form-label">Depósito / transferencia</label>
+                                        <input type="text" name="monto_deposito" class="form-control input-monto-ar monto"
+                                               inputmode="numeric" autocomplete="off" value="" placeholder="0">
+                                    </div>
+                                </div>
+                                {% include 'inmobiliaria/liquidaciones/_medios_pago_detalle_caja.html' %}
+                                <div class="row mb-3">
+                                    <div class="col-md-4">
+                                        <label class="form-label">Cotización del día <span class="text-muted">(opcional)</span></label>
+                                        <div class="input-group">
+                                            <span class="input-group-text">$</span>
+                                            <input type="text" name="cotizacion_dolar" class="form-control input-monto-ar"
+                                                   inputmode="decimal" autocomplete="off"
+                                                   value="{% if liquidacion.cotizacion_dolar %}{{ liquidacion.cotizacion_dolar }}{% endif %}"
+                                                   placeholder="Ej. 1450">
+                                        </div>
+                                    </div>
+                                </div>
+                                <button type="submit" class="btn btn-warning btn-lg">
+                                    <i class="fas fa-redo me-2"></i>Volver a pagar (nuevo egreso)
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            {% endif %}
+
             {% if puede_eliminar_liquidacion %}
             <div class="row mb-4">
                 <div class="col-12">

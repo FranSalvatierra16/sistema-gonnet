@@ -35846,6 +35846,11 @@ def detalle_liquidacion(request, liquidacion_id):
             usuario_es_nivel_administracion(request.user)
             and (liquidacion.estado or '') in ('pendiente', 'cerrada', 'oficina', 'procesada')
         ),
+        'puede_volver_a_pagar': (
+            _nivel_usuario_request(request) >= 5
+            and (liquidacion.estado or '') == 'pagada'
+            and Decimal(str(liquidacion.monto_a_pagar or 0)) > Decimal('0.01')
+        ),
         'gastos_pendientes_disponibles': gastos_pendientes_disponibles,
         'egresos_caja_pendientes_count': egresos_caja_pendientes_count,
         'liq_editable': liq_editable,
@@ -37306,12 +37311,14 @@ def _registrar_pago_liquidacion_desde_egreso(liquidacion, movimiento, monto):
     liquidacion.save()
 
 
-def _pagar_liquidaciones_en_caja(request, liquidaciones):
+def _pagar_liquidaciones_en_caja(request, liquidaciones, permitir_volver_a_pagar=False):
     """
     Paga una o más liquidaciones con un solo egreso de caja.
 
     Requiere mismo propietario, misma moneda y estados pendiente/cerrada.
     Las pendientes se cierran antes de pagar.
+    Con permitir_volver_a_pagar=True (nivel 5+): una sola liquidación ya «pagada»;
+    crea un egreso y PagoLiquidacion nuevos sin borrar los anteriores.
     Devuelve el MovimientoCaja creado. Lanza ValueError con mensaje de usuario.
     """
     from inmobiliaria.models.liquidacion import LiquidacionPropietario
@@ -37319,6 +37326,12 @@ def _pagar_liquidaciones_en_caja(request, liquidaciones):
     ids = [liq.id for liq in liquidaciones]
     if not ids:
         raise ValueError('No hay liquidaciones para pagar.')
+
+    if permitir_volver_a_pagar:
+        if _nivel_usuario_request(request) < 5:
+            raise ValueError('Solo nivel 5 o superior puede volver a pagar una liquidación.')
+        if len(ids) != 1:
+            raise ValueError('Volver a pagar solo aplica a una liquidación por vez.')
 
     # Releer con lock: evita doble POST concurrente desde el detalle.
     liquidaciones = list(
@@ -37348,26 +37361,41 @@ def _pagar_liquidaciones_en_caja(request, liquidaciones):
     for liq in liquidaciones:
         if liq.sucursal_id != request.user.sucursal_id:
             raise ValueError(f'La liquidación #{liq.id} no pertenece a tu sucursal.')
-        if liq.estado not in ('pendiente', 'cerrada'):
-            raise ValueError(
-                f'La liquidación #{liq.id} está en estado «{liq.get_estado_display()}» '
-                f'y no se puede pagar.'
-            )
-        if liq.saldo_pendiente_pago() <= Decimal('0.01'):
-            raise ValueError(f'La liquidación #{liq.id} no tiene saldo pendiente.')
+        if permitir_volver_a_pagar:
+            if liq.estado != 'pagada':
+                raise ValueError(
+                    f'Volver a pagar solo aplica a liquidaciones ya pagadas '
+                    f'(#{liq.id} está «{liq.get_estado_display()}»).'
+                )
+            if Decimal(str(liq.monto_a_pagar or 0)) <= Decimal('0.01'):
+                raise ValueError(f'La liquidación #{liq.id} no tiene monto a pagar.')
+        else:
+            if liq.estado not in ('pendiente', 'cerrada'):
+                raise ValueError(
+                    f'La liquidación #{liq.id} está en estado «{liq.get_estado_display()}» '
+                    f'y no se puede pagar.'
+                )
+            if liq.saldo_pendiente_pago() <= Decimal('0.01'):
+                raise ValueError(f'La liquidación #{liq.id} no tiene saldo pendiente.')
 
-    for liq in liquidaciones:
-        _cerrar_liquidacion_para_pago(liq)
-        liq.refresh_from_db()
+    if not permitir_volver_a_pagar:
+        for liq in liquidaciones:
+            _cerrar_liquidacion_para_pago(liq)
+            liq.refresh_from_db()
 
-    total_a_pagar = sum(
-        (liq.saldo_pendiente_pago() for liq in liquidaciones),
-        Decimal('0'),
-    ).quantize(Decimal('0.01'))
-    usd_aparte = sum(
-        (max(liq.saldo_dolares_aparte, Decimal('0')) for liq in liquidaciones),
-        Decimal('0'),
-    ).quantize(Decimal('0.01'))
+    if permitir_volver_a_pagar:
+        # Tope = monto de la liquidación (pago adicional, no saldo).
+        total_a_pagar = Decimal(str(liquidaciones[0].monto_a_pagar or 0)).quantize(Decimal('0.01'))
+        usd_aparte = Decimal('0')
+    else:
+        total_a_pagar = sum(
+            (liq.saldo_pendiente_pago() for liq in liquidaciones),
+            Decimal('0'),
+        ).quantize(Decimal('0.01'))
+        usd_aparte = sum(
+            (max(liq.saldo_dolares_aparte, Decimal('0')) for liq in liquidaciones),
+            Decimal('0'),
+        ).quantize(Decimal('0.01'))
     if total_a_pagar <= Decimal('0.01') and usd_aparte <= Decimal('0.01'):
         raise ValueError(
             'El total a pagar del lote debe ser mayor a cero '
@@ -37378,20 +37406,29 @@ def _pagar_liquidaciones_en_caja(request, liquidaciones):
     if total_a_pagar <= Decimal('0.01'):
         total_a_pagar = Decimal('0')
     es_parcial = (
-        len(liquidaciones) == 1
+        not permitir_volver_a_pagar
+        and len(liquidaciones) == 1
         and medios['total_pago'] + Decimal('0.02') < total_a_pagar
     )
     if total_a_pagar > Decimal('0.01') and medios['total_pago'] <= Decimal('0.01'):
         raise ValueError('Ingresá el importe a pagar.')
     if medios['total_pago'] > total_a_pagar + Decimal('0.02'):
+        etiqueta = 'monto de la liquidación' if permitir_volver_a_pagar else 'saldo pendiente'
         raise ValueError(
-            f'El pago (${medios["total_pago"]}) supera el saldo pendiente (${total_a_pagar}).'
+            f'El pago (${medios["total_pago"]}) supera el {etiqueta} (${total_a_pagar}).'
         )
-    if not es_parcial and abs(medios['total_pago'] - total_a_pagar) > Decimal('0.02'):
+    if (
+        not permitir_volver_a_pagar
+        and not es_parcial
+        and abs(medios['total_pago'] - total_a_pagar) > Decimal('0.02')
+    ):
         raise ValueError(
             f'El total del pago (${medios["total_pago"]}) no coincide con el saldo pendiente '
             f'(${total_a_pagar}). Podés pagar una parte desde el detalle de una sola liquidación.'
         )
+    if permitir_volver_a_pagar and abs(medios['total_pago'] - total_a_pagar) > Decimal('0.02'):
+        # Permite cualquier monto ≤ monto_a_pagar (pago adicional completo o parcial).
+        es_parcial = medios['total_pago'] + Decimal('0.02') < total_a_pagar
 
     cotizacion_dolar = medios['cotizacion_dolar']
     if cotizacion_dolar is None:
@@ -37431,7 +37468,11 @@ def _pagar_liquidaciones_en_caja(request, liquidaciones):
     ids_txt = ', '.join(f'#{liq.id}' for liq in liquidaciones)
     if len(liquidaciones) == 1:
         liq0 = liquidaciones[0]
-        if es_parcial:
+        if permitir_volver_a_pagar:
+            concepto = (
+                f'Pago adicional liquidación #{liq0.id} - {propietario} - {liq0.propiedad.direccion}'
+            )
+        elif es_parcial:
             concepto = (
                 f'Pago parcial liquidación #{liq0.id} - {propietario} - {liq0.propiedad.direccion}'
             )
@@ -37532,7 +37573,7 @@ def _pagar_liquidaciones_en_caja(request, liquidaciones):
         liq.movimiento_caja = movimiento
         if cotizacion_dolar is not None and liq.cotizacion_dolar != cotizacion_dolar:
             liq.cotizacion_dolar = cotizacion_dolar
-        if not es_parcial:
+        if permitir_volver_a_pagar or not es_parcial:
             liq.estado = 'pagada'
         liq.fecha_procesamiento = ahora
         liq.save()
@@ -37545,31 +37586,55 @@ def _pagar_liquidaciones_en_caja(request, liquidaciones):
 @require_POST
 def procesar_liquidacion(request, liquidacion_id):
     """
-    Vista para procesar una liquidación (descontar de caja)
+    Vista para procesar una liquidación (descontar de caja).
+    Con volver_a_pagar=1 (nivel 5+): nuevo egreso sobre liquidación ya pagada,
+    sin borrar pagos anteriores.
     """
     liquidacion = get_object_or_404(
         LiquidacionPropietario.objects.select_for_update(),
         id=liquidacion_id,
         sucursal=request.user.sucursal,
     )
-    if liquidacion.estado not in ('pendiente', 'cerrada'):
-        messages.error(
-            request,
-            f'Esta liquidación está «{liquidacion.get_estado_display()}» y ya no se puede pagar.',
-        )
-        return redirect('inmobiliaria:detalle_liquidacion', liquidacion_id=liquidacion_id)
-    if liquidacion.saldo_pendiente_pago() <= Decimal('0.01'):
-        messages.error(request, 'Esta liquidación no tiene saldo pendiente.')
-        return redirect('inmobiliaria:detalle_liquidacion', liquidacion_id=liquidacion_id)
+    volver_a_pagar = (request.POST.get('volver_a_pagar') or '').strip() == '1'
+    if volver_a_pagar:
+        if _nivel_usuario_request(request) < 5:
+            messages.error(request, 'Solo nivel 5 o superior puede volver a pagar.')
+            return redirect('inmobiliaria:detalle_liquidacion', liquidacion_id=liquidacion_id)
+        if liquidacion.estado != 'pagada':
+            messages.error(
+                request,
+                'Volver a pagar solo aplica a liquidaciones ya pagadas.',
+            )
+            return redirect('inmobiliaria:detalle_liquidacion', liquidacion_id=liquidacion_id)
+    else:
+        if liquidacion.estado not in ('pendiente', 'cerrada'):
+            messages.error(
+                request,
+                f'Esta liquidación está «{liquidacion.get_estado_display()}» y ya no se puede pagar.',
+            )
+            return redirect('inmobiliaria:detalle_liquidacion', liquidacion_id=liquidacion_id)
+        if liquidacion.saldo_pendiente_pago() <= Decimal('0.01'):
+            messages.error(request, 'Esta liquidación no tiene saldo pendiente.')
+            return redirect('inmobiliaria:detalle_liquidacion', liquidacion_id=liquidacion_id)
 
     try:
-        mov, total, es_usd, es_parcial = _pagar_liquidaciones_en_caja(request, [liquidacion])
+        mov, total, es_usd, es_parcial = _pagar_liquidaciones_en_caja(
+            request,
+            [liquidacion],
+            permitir_volver_a_pagar=volver_a_pagar,
+        )
         simbolo = 'U$S ' if es_usd else '$'
         extra_usd = ''
         if not es_usd and Decimal(str(mov.monto_dolares or 0)) > 0:
             extra_usd = f' y U$S {mov.monto_dolares}'
         liquidacion.refresh_from_db()
-        if es_parcial:
+        if volver_a_pagar:
+            messages.success(
+                request,
+                f'Se registró un pago adicional de {simbolo}{total}{extra_usd}. '
+                f'Los pagos anteriores se mantienen.',
+            )
+        elif es_parcial:
             messages.success(
                 request,
                 f'Se pagó {simbolo}{total}{extra_usd}. '
