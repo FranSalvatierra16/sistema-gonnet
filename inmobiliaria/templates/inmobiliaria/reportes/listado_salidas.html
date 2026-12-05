@@ -49,15 +49,25 @@
                     <i class="fas fa-search"></i> Buscar
                 </button>
             </div>
-            <div class="col-md-7 text-md-end">
+            <div class="col-md-3">
+                <div class="form-check mt-4">
+                    <input type="checkbox" class="form-check-input" id="ver_todo" name="ver_todo" value="1"
+                           {% if ver_todo_agenda %}checked{% endif %}
+                           onchange="this.form.submit()">
+                    <label class="form-check-label" for="ver_todo" title="Incluye en la agenda las salidas con fecha ya pasada">
+                        Ver todo (agenda)
+                    </label>
+                </div>
+            </div>
+            <div class="col-md-4 text-md-end">
                 <div class="fw-semibold">Fecha: {{ fecha_obj|date:"d/m/Y" }}</div>
             </div>
             <div class="col-12">
                 <div class="btn-group mt-2" role="group" aria-label="Filtro por tipo">
-                    <a href="?fecha={{ fecha }}&tipo=todos" class="btn btn-sm {% if tipo_filtro == 'todos' %}btn-danger{% else %}btn-outline-danger{% endif %}">Todos</a>
-                    <a href="?fecha={{ fecha }}&tipo=dia" class="btn btn-sm {% if tipo_filtro == 'dia' %}btn-danger{% else %}btn-outline-danger{% endif %}">Alquiler por día</a>
-                    <a href="?fecha={{ fecha }}&tipo=invierno" class="btn btn-sm {% if tipo_filtro == 'invierno' %}btn-danger{% else %}btn-outline-danger{% endif %}">Invierno</a>
-                    <a href="?fecha={{ fecha }}&tipo=24_meses" class="btn btn-sm {% if tipo_filtro == '24_meses' %}btn-danger{% else %}btn-outline-danger{% endif %}">24 meses</a>
+                    <a href="?fecha={{ fecha }}&tipo=todos{% if ver_todo_agenda %}&ver_todo=1{% endif %}" class="btn btn-sm {% if tipo_filtro == 'todos' %}btn-danger{% else %}btn-outline-danger{% endif %}">Todos</a>
+                    <a href="?fecha={{ fecha }}&tipo=dia{% if ver_todo_agenda %}&ver_todo=1{% endif %}" class="btn btn-sm {% if tipo_filtro == 'dia' %}btn-danger{% else %}btn-outline-danger{% endif %}">Alquiler por día</a>
+                    <a href="?fecha={{ fecha }}&tipo=invierno{% if ver_todo_agenda %}&ver_todo=1{% endif %}" class="btn btn-sm {% if tipo_filtro == 'invierno' %}btn-danger{% else %}btn-outline-danger{% endif %}">Invierno</a>
+                    <a href="?fecha={{ fecha }}&tipo=24_meses{% if ver_todo_agenda %}&ver_todo=1{% endif %}" class="btn btn-sm {% if tipo_filtro == '24_meses' %}btn-danger{% else %}btn-outline-danger{% endif %}">24 meses</a>
                 </div>
             </div>
         </div>
@@ -187,7 +197,7 @@
         <div class="card-header bg-danger text-white d-flex justify-content-between align-items-center flex-wrap gap-2">
             <div>
                 <strong><i class="fas fa-calendar-check me-1"></i> Agenda de salidas cargadas</strong>
-                <span class="ms-2 small opacity-75">Se arma a medida que guardás día y/o hora · incluye salidas adelantadas (±21 días) · ordenadas por día y hora</span>
+                <span class="ms-2 small opacity-75">Se arma a medida que guardás día y/o hora · adelantadas ±21 días · {% if ver_todo_agenda %}incluye fechas pasadas{% else %}oculta las ya pasadas{% endif %} · ordenadas por día y hora</span>
             </div>
             <div class="d-flex align-items-center gap-2">
                 <button type="button" class="btn btn-sm btn-light no-print" onclick="imprimirListadoSalidas('agenda')" title="Imprimir agenda">
@@ -349,6 +359,9 @@ function imprimirListadoSalidas(modo) {
         lab.textContent = diaNombreDesdeISO(fechaInp.value) || '—';
     }
 
+    var VER_TODO_AGENDA = {{ ver_todo_agenda|yesno:"true,false" }};
+    var HOY_ISO = '{{ hoy|default:fecha_obj|date:"Y-m-d" }}';
+
     function upsertAgenda(ag) {
         var tbody = document.getElementById('agenda-salidas-body');
         if (!tbody || !ag) return;
@@ -356,6 +369,18 @@ function imprimirListadoSalidas(modo) {
         if (vacia) vacia.remove();
 
         var existing = tbody.querySelector('tr[data-agenda-id="' + ag.contrato_id + '"]');
+        // Sin «Ver todo», no meter en agenda fechas ya pasadas.
+        if (!VER_TODO_AGENDA && ag.fecha_salida && HOY_ISO && ag.fecha_salida < HOY_ISO) {
+            if (existing) existing.remove();
+            if (!tbody.querySelector('tr[data-agenda-id]')) {
+                var trPast = document.createElement('tr');
+                trPast.id = 'agenda-vacia';
+                trPast.innerHTML = '<td colspan="13" class="text-center text-muted py-3">Todavía no hay salidas con día u hora cargados en este período.</td>';
+                tbody.appendChild(trPast);
+            }
+            actualizarContadorAgenda();
+            return;
+        }
         if (!ag.en_agenda) {
             if (existing) existing.remove();
             if (!tbody.querySelector('tr[data-agenda-id]')) {

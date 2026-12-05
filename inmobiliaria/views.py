@@ -5559,7 +5559,9 @@ def listado_salidas(request):
     tipo_filtro = (request.GET.get('tipo') or 'todos').strip().lower()
     if tipo_filtro not in ('todos', 'dia', 'invierno', '24_meses'):
         tipo_filtro = 'todos'
+    ver_todo_agenda = (request.GET.get('ver_todo') or '').strip() in ('1', 'true', 'on', 'yes')
     fecha_obj = None
+    hoy = timezone.localdate()
 
     if fecha_raw:
         try:
@@ -5568,7 +5570,7 @@ def listado_salidas(request):
             fecha_obj = None
 
     if fecha_obj is None:
-        fecha_obj = timezone.localdate()
+        fecha_obj = hoy
         fecha_raw = fecha_obj.strftime('%Y-%m-%d')
 
     salidas = []
@@ -5765,6 +5767,9 @@ def listado_salidas(request):
             if not getattr(c, 'fecha_salida', None) and not getattr(c, 'hora_salida', None):
                 continue
             fecha_sal = getattr(c, 'fecha_salida', None) or c.fecha_fin
+            # Por defecto no listar salidas cuya fecha ya pasó; «Ver todo» las incluye.
+            if not ver_todo_agenda and fecha_sal and fecha_sal < hoy:
+                continue
             hora_c = getattr(c, 'hora_salida', None)
             tipo_menu = 'invierno' if int(c.duracion_meses or 0) <= 9 else '24_meses'
             titular = '—'
@@ -5825,6 +5830,8 @@ def listado_salidas(request):
             'fecha': fecha_raw,
             'fecha_obj': fecha_obj,
             'tipo_filtro': tipo_filtro,
+            'ver_todo_agenda': ver_todo_agenda,
+            'hoy': hoy,
             'salidas': salidas,
             'cantidad_salidas': len(salidas),
             'suma_depositos': suma_depositos,
