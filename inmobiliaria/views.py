@@ -37497,8 +37497,16 @@ def _buscar_egreso_pago_para_liquidacion(liquidacion):
         texto = concepto.lower()
         if 'liquidación propietario' in texto or 'liquidacion propietario' in texto:
             score += 3
+        if 'pago liquidacion' in texto or 'pago liquidación' in texto:
+            score += 3
         if prop_id and getattr(mov, 'propiedad_id', None) == prop_id:
             score += 4
+        try:
+            prop_txt = str(liquidacion.propietario or '').strip().lower()
+            if prop_txt and len(prop_txt) > 3 and prop_txt in texto:
+                score += 3
+        except Exception:
+            pass
         total_mov = _monto_total_egreso_caja(mov)
         if monto_liq > Decimal('0.01') and abs(total_mov - monto_liq) <= Decimal('0.02'):
             score += 5
@@ -37508,8 +37516,8 @@ def _buscar_egreso_pago_para_liquidacion(liquidacion):
             mejor_score = score
             mejor = mov
 
-    # Exigir evidencia mínima (propiedad o LQ/concepto) para no vincular basura.
-    if mejor is not None and mejor_score >= 5:
+    # Evidencia mínima: concepto de pago + (propiedad/monto/propietario) o LQ.
+    if mejor is not None and mejor_score >= 4:
         return mejor
     return None
 
@@ -37518,58 +37526,67 @@ def _asegurar_liquidacion_pagada_si_corresponde(liquidacion):
     """
     Si está «cerrada» pero ya se pagó por caja, vincula el egreso/PagoLiquidacion
     y pásala a «pagada».
+
+    Criterio: si hay egreso de caja del pago (vinculado o encontrado) o pagos
+    registrados, se considera pagada aunque el monto_a_pagar se haya
+    recalculado después (evita quedar eternamente en «cerrada»).
     """
     from inmobiliaria.models.liquidacion import PagoLiquidacion
 
     if not liquidacion or (liquidacion.estado or '') != 'cerrada':
         return False
 
-    ya_pagado = liquidacion.monto_ya_pagado()
     monto = Decimal(str(liquidacion.monto_a_pagar or 0)).quantize(Decimal('0.01'))
-    mov = None
+    ya_pagado = liquidacion.monto_ya_pagado()
+    mov = liquidacion.movimiento_caja if liquidacion.movimiento_caja_id else None
 
-    # 1) Egreso ya vinculado en la liquidación
-    if liquidacion.movimiento_caja_id:
-        mov = liquidacion.movimiento_caja
-    # 2) Sin vínculo: buscar egreso LQ / concepto con este id
-    if ya_pagado <= Decimal('0.01') and mov is None:
+    # Buscar egreso aunque ya haya pagos parciales (para completar el vínculo).
+    if mov is None:
         mov = _buscar_egreso_pago_para_liquidacion(liquidacion)
 
-    if ya_pagado <= Decimal('0.01') and mov is not None:
+    vinculado = False
+    if mov is not None:
         total_mov = _monto_total_egreso_caja(mov)
-        if total_mov > Decimal('0.01'):
-            # Evitar duplicar si ya hay un pago con este movimiento
-            existe = PagoLiquidacion.objects.filter(
-                liquidacion=liquidacion,
-                movimiento_caja_id=mov.id,
-            ).exists()
-            if not existe:
-                PagoLiquidacion.objects.create(
-                    liquidacion=liquidacion,
-                    movimiento_caja=mov,
-                    monto=min(total_mov, monto) if monto > 0 else total_mov,
-                )
-            update_fields = []
-            if liquidacion.movimiento_caja_id != mov.id:
-                liquidacion.movimiento_caja = mov
-                update_fields.append('movimiento_caja')
-            if update_fields:
-                liquidacion.save(update_fields=update_fields)
-            ya_pagado = liquidacion.monto_ya_pagado()
+        monto_pago = total_mov
+        if monto_pago <= Decimal('0.01') and monto > Decimal('0.01'):
+            # Egreso sin desglose de medios: usar el monto de la liquidación.
+            monto_pago = monto
+        if monto_pago <= Decimal('0.01'):
+            monto_pago = max(monto, Decimal('0.01'))
 
-    if monto > Decimal('0.01') and ya_pagado + Decimal('0.02') >= monto:
-        liquidacion.estado = 'pagada'
-        if not liquidacion.fecha_procesamiento:
-            liquidacion.fecha_procesamiento = timezone.now()
-        liquidacion.save(update_fields=['estado', 'fecha_procesamiento'])
-        return True
-    if monto <= Decimal('0.01') and ya_pagado > Decimal('0.01'):
-        liquidacion.estado = 'pagada'
-        if not liquidacion.fecha_procesamiento:
-            liquidacion.fecha_procesamiento = timezone.now()
-        liquidacion.save(update_fields=['estado', 'fecha_procesamiento'])
-        return True
-    return False
+        existe = PagoLiquidacion.objects.filter(
+            liquidacion=liquidacion,
+            movimiento_caja_id=mov.id,
+        ).exists()
+        if not existe:
+            PagoLiquidacion.objects.create(
+                liquidacion=liquidacion,
+                movimiento_caja=mov,
+                monto=min(monto_pago, monto) if monto > 0 else monto_pago,
+            )
+        update_fields = []
+        if liquidacion.movimiento_caja_id != mov.id:
+            liquidacion.movimiento_caja = mov
+            update_fields.append('movimiento_caja')
+        if update_fields:
+            liquidacion.save(update_fields=update_fields)
+        ya_pagado = liquidacion.monto_ya_pagado()
+        vinculado = True
+
+    # Con egreso de caja del pago → siempre «pagada».
+    # Sin egreso pero con pagos que cubren (o hay pagos y monto ~0) → «pagada».
+    debe_pagar = vinculado or (
+        ya_pagado > Decimal('0.01')
+        and (monto <= Decimal('0.01') or ya_pagado + Decimal('0.02') >= monto)
+    )
+    if not debe_pagar:
+        return False
+
+    liquidacion.estado = 'pagada'
+    if not liquidacion.fecha_procesamiento:
+        liquidacion.fecha_procesamiento = timezone.now()
+    liquidacion.save(update_fields=['estado', 'fecha_procesamiento'])
+    return True
 
 
 def _pagar_liquidaciones_en_caja(request, liquidaciones, permitir_volver_a_pagar=False):
