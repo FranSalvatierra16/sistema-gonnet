@@ -81,13 +81,15 @@ def _descripcion_liquidacion(liq):
 
 
 def _periodo_liq(liq):
+    """Período de estadía/locación a filtrar y mostrar (no fechas de parte de pago)."""
+    # Por día: siempre la reserva (entrada→salida), aunque fecha_desde esté mal por división.
+    reserva = getattr(liq, 'reserva', None)
+    if reserva and getattr(reserva, 'fecha_inicio', None):
+        return reserva.fecha_inicio, reserva.fecha_fin or reserva.fecha_inicio
     fi = liq.fecha_desde
     ff = liq.fecha_hasta or fi
     if fi:
         return fi, ff
-    reserva = getattr(liq, 'reserva', None)
-    if reserva and reserva.fecha_inicio:
-        return reserva.fecha_inicio, reserva.fecha_fin or reserva.fecha_inicio
     fc = liq.fecha_creacion
     if fc:
         d = fc.date() if hasattr(fc, 'date') else fc
@@ -96,11 +98,13 @@ def _periodo_liq(liq):
 
 
 def _pasa_filtro_periodo(liq, desde, hasta):
-    """Mes liquidado: inicio del período dentro del rango elegido."""
+    """Incluye si el período se solapa con el rango (no solo si el inicio cae adentro)."""
     fi, ff = _periodo_liq(liq)
     if not fi:
         return False, fi, ff
-    if fi < desde or fi > hasta:
+    ff = ff or fi
+    # Solape: [fi, ff] ∩ [desde, hasta] no vacío.
+    if ff < desde or fi > hasta:
         return False, fi, ff
     return True, fi, ff
 
