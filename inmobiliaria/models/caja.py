@@ -839,6 +839,10 @@ class MovimientoCaja(models.Model):
                 return rn
         except Exception:
             pass
+        # Egreso sin recibo: no inventar 0000-00000000 (solo ingreso/contrasiento llevan N°).
+        tipo = (self.tipo or '').strip().upper()
+        if tipo in (TipoMovimientoCajaEnum.EGRESO, 'EG'):
+            return '—'
         return '0000-00000000'
 
     @property
