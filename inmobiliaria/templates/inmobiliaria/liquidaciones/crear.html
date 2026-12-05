@@ -426,6 +426,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const btnAgregarParteDivision = document.getElementById('btn_agregar_parte_division');
     const resumenDivision = document.getElementById('division_resumen');
     let divisionParteSeq = 0;
+    let divisionParteEstaNumero = 1;
     let montosEditadosManualmente = false;
     window._ordenGastosContraLiq = window._ordenGastosContraLiq || [];
 
@@ -1930,8 +1931,18 @@ document.addEventListener('DOMContentLoaded', function() {
             if (label) label.textContent = 'Parte ' + n;
             const badge = fila.querySelector('.division-parte-badge');
             if (badge) {
-                badge.textContent = n === 1 ? 'Esta liquidación' : 'Pendiente / después';
-                badge.className = 'badge division-parte-badge ' + (n === 1 ? 'bg-success' : 'bg-secondary');
+                const esEsta = n === divisionParteEstaNumero;
+                const montoVal = parseNumeroEsAR((fila.querySelector('.div-parte-monto') || {}).value || '0');
+                if (esEsta) {
+                    badge.textContent = 'Esta liquidación';
+                    badge.className = 'badge division-parte-badge bg-success';
+                } else if (montoVal > 0) {
+                    badge.textContent = 'Otra liquidación';
+                    badge.className = 'badge division-parte-badge bg-info text-dark';
+                } else {
+                    badge.textContent = 'Pendiente / después';
+                    badge.className = 'badge division-parte-badge bg-secondary';
+                }
             }
         });
         const btnsQuitar = divisionPartesLista.querySelectorAll('.btn-quitar-parte-division');
@@ -2010,12 +2021,45 @@ document.addEventListener('DOMContentLoaded', function() {
         const conMonto = partes.filter(function(p) { return p.monto > 0; }).length;
         const pendientePlan = Math.max(0, tope - suma);
         const ok = suma <= tope + 0.009 && conMonto > 0;
+        const editando = !!document.getElementById('liquidacion-edit-bootstrap');
+        const prefijo = editando
+            ? ('Se actualizan ' + conMonto + (conMonto === 1 ? ' liquidación' : ' liquidaciones'))
+            : ('Se van a crear ' + conMonto + (conMonto === 1 ? ' liquidación' : ' liquidaciones'));
         resumenDivision.textContent =
-            'Se van a crear ' + conMonto + (conMonto === 1 ? ' liquidación' : ' liquidaciones') +
+            prefijo +
             ' | Suma: ' + formatearNumero(suma.toFixed(2)) +
             ' | Al propietario: ' + formatearNumero(tope.toFixed(2)) +
             ' | Sin asignar: ' + formatearNumero(pendientePlan.toFixed(2));
         resumenDivision.className = ok ? 'text-success' : 'text-danger';
+    }
+
+    function restaurarDivisionDesdeBootstrap(divBs) {
+        if (!divBs || !divBs.activa || !dividirToggle) return;
+        divisionParteEstaNumero = parseInt(divBs.parteCreada, 10) || 1;
+        dividirToggle.checked = true;
+        dividirHidden.value = '1';
+        bloqueDivision.style.display = 'block';
+        if (divisionPartesLista) divisionPartesLista.innerHTML = '';
+        const partes = divBs.partes || [];
+        if (partes.length) {
+            partes.forEach(function(p) {
+                agregarParteDivision({
+                    desde: p.desde || '',
+                    hasta: p.hasta || '',
+                    monto: p.monto || ''
+                });
+            });
+        } else {
+            agregarParteDivision({});
+        }
+        if (divBs.montoPropietarioTotal && montoPropietario) {
+            const totalPlan = parseNumeroEsAR(divBs.montoPropietarioTotal);
+            if (totalPlan > 0) {
+                montoPropietario.value = formatearNumero(totalPlan.toFixed(2));
+            }
+        }
+        renumerarPartesDivision();
+        actualizarResumenDivision();
     }
 
     if (dividirToggle) {
@@ -2684,6 +2728,9 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         if (editBootstrap.comisionLocatario != null && comisionLocatario) {
             comisionLocatario.value = editBootstrap.comisionLocatario;
+        }
+        if (editBootstrap.division) {
+            restaurarDivisionDesdeBootstrap(editBootstrap.division);
         }
         cargarOperacionesPendientes(pidEdit, editBootstrap);
     } else if (operacionInicial && operacionBuscarInput) {

@@ -36086,6 +36086,25 @@ def detalle_liquidacion(request, liquidacion_id):
             }
             break
 
+    if division_operaciones:
+        try:
+            mapa_hermanas = _mapa_liquidaciones_por_parte_division(liquidacion)
+            for p in division_operaciones:
+                if not isinstance(p, dict):
+                    continue
+                try:
+                    n = int(p.get('numero') or 0)
+                except (TypeError, ValueError):
+                    continue
+                hermana = mapa_hermanas.get(n)
+                if hermana and hermana.pk != liquidacion.pk:
+                    p['liquidacion_hermana_id'] = hermana.pk
+        except Exception:
+            logger.exception(
+                'No se pudieron resolver hermanas de división para liquidación #%s',
+                liquidacion.id,
+            )
+
     saldo_parcial_reserva = None
     url_siguiente_parcial = None
     if liquidacion.reserva_id and liquidacion.estado != 'cancelada':
@@ -36181,7 +36200,9 @@ def detalle_liquidacion(request, liquidacion_id):
         'puede_eliminar_liquidacion': usuario_es_nivel_administracion(request.user),
         'puede_editar_liquidacion': (
             usuario_es_nivel_administracion(request.user)
-            and (liquidacion.estado or '') in ('pendiente', 'cerrada', 'oficina', 'procesada')
+            and (liquidacion.estado or '') in (
+                'pendiente', 'cerrada', 'oficina', 'procesada', 'pagada',
+            )
         ),
         'puede_volver_a_pagar': (
             _nivel_usuario_request(request) >= 5
@@ -36200,12 +36221,128 @@ def detalle_liquidacion(request, liquidacion_id):
     return render(request, 'inmobiliaria/liquidaciones/detalle.html', context)
 
 
+def _mapa_liquidaciones_por_parte_division(liquidacion):
+    """
+    {numero_parte: LiquidacionPropietario} para esta liq y sus hermanas
+    (misma propiedad + misma reserva/contrato, con bloque division).
+    """
+    from inmobiliaria.liquidacion_operacion import _parte_creada_division
+
+    mapa = {}
+    parte_self = _parte_creada_division(liquidacion)
+    if parte_self:
+        try:
+            mapa[int(parte_self.get('numero') or 0)] = liquidacion
+        except (TypeError, ValueError):
+            pass
+
+    qs = LiquidacionPropietario.objects.filter(
+        sucursal_id=liquidacion.sucursal_id,
+        propiedad_id=liquidacion.propiedad_id,
+    ).exclude(pk=liquidacion.pk).exclude(estado='cancelada')
+    if liquidacion.reserva_id:
+        qs = qs.filter(reserva_id=liquidacion.reserva_id)
+    elif liquidacion.contrato_id:
+        qs = qs.filter(contrato_id=liquidacion.contrato_id)
+    else:
+        return mapa
+
+    for hermana in qs.select_related('propiedad', 'propietario'):
+        tiene_div = False
+        for op in hermana.operaciones_incluidas or []:
+            if isinstance(op, dict) and (op.get('tipo') or '').lower() == 'division':
+                tiene_div = True
+                break
+        if not tiene_div:
+            continue
+        parte = _parte_creada_division(hermana)
+        if not parte:
+            continue
+        try:
+            n = int(parte.get('numero') or 0)
+        except (TypeError, ValueError):
+            continue
+        if n and n not in mapa:
+            mapa[n] = hermana
+    return mapa
+
+
+def _parse_partes_division_desde_post(request, parse_decimal_es, monto_propietario_base):
+    """Lee div_parte_* del POST y valida. Devuelve (partes, primera_con_monto)."""
+    from inmobiliaria.liquidacion_operacion import encadenar_fechas_partes_division
+
+    desdes = request.POST.getlist('div_parte_desde')
+    hastas = request.POST.getlist('div_parte_hasta')
+    montos_raw = request.POST.getlist('div_parte_monto')
+    if not desdes and request.POST.get('op1_fecha_desde'):
+        desdes = [
+            request.POST.get('op1_fecha_desde') or '',
+            request.POST.get('op2_fecha_desde') or '',
+        ]
+        hastas = [
+            request.POST.get('op1_fecha_hasta') or '',
+            request.POST.get('op2_fecha_hasta') or '',
+        ]
+        montos_raw = [
+            request.POST.get('op1_monto') or '0',
+            request.POST.get('op2_monto') or '0',
+        ]
+    n = max(len(desdes), len(hastas), len(montos_raw), 0)
+    if n < 1:
+        raise ValueError('Si dividís el pago, agregá al menos una parte.')
+
+    partes = []
+    suma_con_monto = Decimal('0')
+    primera_con_monto = None
+    for i in range(n):
+        fd = (desdes[i] if i < len(desdes) else '') or ''
+        fh = (hastas[i] if i < len(hastas) else '') or ''
+        monto_p = parse_decimal_es(montos_raw[i] if i < len(montos_raw) else '0')
+        if monto_p < 0:
+            raise ValueError(f'El monto de la Parte {i + 1} no puede ser negativo.')
+        if not fd or not fh:
+            raise ValueError(f'Completá las fechas de la Parte {i + 1}.')
+        f_desde = datetime.strptime(fd, '%Y-%m-%d').date()
+        f_hasta = datetime.strptime(fh, '%Y-%m-%d').date()
+        if f_desde > f_hasta:
+            raise ValueError(
+                f'En la Parte {i + 1}, la fecha desde no puede ser mayor a la fecha hasta.'
+            )
+        parte = {
+            'numero': i + 1,
+            'fecha_desde': fd,
+            'fecha_hasta': fh,
+            'monto': str(monto_p.quantize(Decimal('0.01'))),
+            'pendiente': monto_p <= 0,
+        }
+        partes.append(parte)
+        if monto_p > 0:
+            suma_con_monto += monto_p
+            if primera_con_monto is None:
+                primera_con_monto = parte
+
+    if primera_con_monto is None:
+        raise ValueError(
+            'Completá el monto de al menos una parte. '
+            'Cada parte con monto corresponde a una liquidación.'
+        )
+    if suma_con_monto > monto_propietario_base + Decimal('0.05'):
+        raise ValueError(
+            'La suma de las partes con monto no puede superar el monto al propietario.'
+        )
+    encadenar_fechas_partes_division(partes)
+    for parte in partes:
+        if parse_decimal_es(parte['monto']) > 0:
+            parte['pendiente'] = False
+    return partes, primera_con_monto
+
+
 @login_required
 @transaction.atomic
 def editar_liquidacion(request, liquidacion_id):
     """
     Editar una liquidación con la misma pantalla que «crear».
-    Administración (nivel 4/5). Pendiente, cerrada u oficina (no pagada/cancelada).
+    Administración (nivel 4/5). Incluye pagadas (p. ej. para rearmar división).
     """
     if not usuario_es_nivel_administracion(request.user):
         messages.error(request, 'No tenés permisos para editar liquidaciones.')
@@ -36218,10 +36355,12 @@ def editar_liquidacion(request, liquidacion_id):
         id=liquidacion_id,
         sucursal=request.user.sucursal,
     )
-    if (liquidacion.estado or '') not in ('pendiente', 'cerrada', 'oficina', 'procesada'):
+    if (liquidacion.estado or '') not in (
+        'pendiente', 'cerrada', 'oficina', 'procesada', 'pagada',
+    ):
         messages.error(
             request,
-            'Solo se pueden editar liquidaciones pendientes, cerradas/confirmadas u oficina (no pagadas ni canceladas).',
+            'No se puede editar una liquidación cancelada.',
         )
         return redirect('inmobiliaria:detalle_liquidacion', liquidacion_id=liquidacion.id)
 
@@ -36307,33 +36446,87 @@ def editar_liquidacion(request, liquidacion_id):
                         op_row['monto_propietario'] = str(m_prop_op.quantize(Decimal('0.01')))
                     operaciones_incluidas.append(op_row)
 
-            # Conservar bloques «division» previos si el formulario no los reenvía,
-            # y alinear el monto de la parte con lo que el usuario editó.
             import copy as _copy_ops
+            from inmobiliaria.liquidacion_operacion import _parte_creada_division
 
-            monto_parte_str = str(monto_propietario.quantize(Decimal('0.01')))
-            for op in liquidacion.operaciones_incluidas or []:
-                if not isinstance(op, dict) or (op.get('tipo') or '').lower() != 'division':
-                    continue
-                op_div = _copy_ops.deepcopy(op)
-                parte_n = op_div.get('parte_creada')
+            dividir_operacion = request.POST.get('dividir_operacion') == '1'
+            partes_division = None
+            monto_propietario_base = monto_propietario
+            parte_esta_n = None
+            parte_self = _parte_creada_division(liquidacion)
+            if parte_self:
                 try:
-                    parte_n_int = int(parte_n) if parte_n is not None else None
+                    parte_esta_n = int(parte_self.get('numero') or 0) or None
                 except (TypeError, ValueError):
-                    parte_n_int = None
-                for p in op_div.get('operaciones') or []:
-                    if not isinstance(p, dict):
+                    parte_esta_n = None
+
+            if dividir_operacion:
+                partes_division, _primera = _parse_partes_division_desde_post(
+                    request, parse_decimal_es, monto_propietario_base
+                )
+                # Si ya era dividida, conservar el número de «esta» parte;
+                # si recién se divide al editar, esta liq queda como la 1ª con monto.
+                if not parte_esta_n:
+                    parte_esta_n = int(_primera['numero'])
+                # Asegurar que la parte de esta liquidación tenga monto > 0.
+                parte_esta = next(
+                    (p for p in partes_division if int(p.get('numero') or 0) == parte_esta_n),
+                    None,
+                )
+                if parte_esta is None:
+                    # El plan se reenumeró: tomar la primera con monto como esta.
+                    parte_esta = next(
+                        (p for p in partes_division if parse_decimal_es(p.get('monto')) > 0),
+                        None,
+                    )
+                    parte_esta_n = int(parte_esta['numero']) if parte_esta else 1
+                if parte_esta and parse_decimal_es(parte_esta.get('monto')) <= 0:
+                    raise ValueError(
+                        f'La parte #{parte_esta_n} de esta liquidación debe tener monto mayor a cero.'
+                    )
+                if parte_esta:
+                    monto_propietario = parse_decimal_es(parte_esta['monto'])
+                    fecha_desde = parte_esta['fecha_desde']
+                    fecha_hasta = parte_esta['fecha_hasta']
+            else:
+                # Conservar bloques «division» previos.
+                # Si el usuario desactivó el toggle, no pisar montos de partes
+                # con el total del campo (en edición ese campo es el plan completo).
+                tenia_division = any(
+                    isinstance(op, dict) and (op.get('tipo') or '').lower() == 'division'
+                    for op in (liquidacion.operaciones_incluidas or [])
+                )
+                monto_parte_str = str(monto_propietario.quantize(Decimal('0.01')))
+                for op in liquidacion.operaciones_incluidas or []:
+                    if not isinstance(op, dict) or (op.get('tipo') or '').lower() != 'division':
                         continue
-                    es_esta = bool(p.get('creada_en_esta_liquidacion'))
-                    if not es_esta and parte_n_int is not None:
-                        try:
-                            es_esta = int(p.get('numero') or 0) == parte_n_int
-                        except (TypeError, ValueError):
-                            es_esta = False
-                    if es_esta:
-                        p['monto'] = monto_parte_str
-                        p['pendiente'] = False
-                operaciones_incluidas.append(op_div)
+                    op_div = _copy_ops.deepcopy(op)
+                    if not tenia_division:
+                        operaciones_incluidas.append(op_div)
+                        continue
+                    # Mantener plan intacto; monto_propietario del form puede ser el total.
+                    operaciones_incluidas.append(op_div)
+                    # Restaurar monto de ESTA parte desde el bloque (no desde el total).
+                    parte_n = op_div.get('parte_creada')
+                    try:
+                        parte_n_int = int(parte_n) if parte_n is not None else None
+                    except (TypeError, ValueError):
+                        parte_n_int = None
+                    for p in op_div.get('operaciones') or []:
+                        if not isinstance(p, dict):
+                            continue
+                        es_esta = bool(p.get('creada_en_esta_liquidacion'))
+                        if not es_esta and parte_n_int is not None:
+                            try:
+                                es_esta = int(p.get('numero') or 0) == parte_n_int
+                            except (TypeError, ValueError):
+                                es_esta = False
+                        if es_esta:
+                            try:
+                                monto_propietario = parse_decimal_es(p.get('monto') or '0')
+                            except Exception:
+                                pass
+                            break
 
             contrato_fk = liquidacion.contrato
             reserva_fk = liquidacion.reserva
@@ -36355,6 +36548,125 @@ def editar_liquidacion(request, liquidacion_id):
 
             fd_liq = datetime.strptime(fecha_desde, '%Y-%m-%d').date() if fecha_desde else None
             fh_liq = datetime.strptime(fecha_hasta, '%Y-%m-%d').date() if fecha_hasta else None
+
+            if dividir_operacion and partes_division:
+                mapa_partes = _mapa_liquidaciones_por_parte_division(liquidacion)
+                mapa_partes[parte_esta_n] = liquidacion
+                total_div_str = str(monto_propietario_base.quantize(Decimal('0.01')))
+                creadas_nuevas = []
+                cero = Decimal('0')
+
+                for parte_spec in partes_division:
+                    nro = int(parte_spec['numero'])
+                    monto_p = parse_decimal_es(parte_spec.get('monto'))
+                    fd_p = datetime.strptime(parte_spec['fecha_desde'], '%Y-%m-%d').date()
+                    fh_p = datetime.strptime(parte_spec['fecha_hasta'], '%Y-%m-%d').date()
+                    partes_esta = _copy_ops.deepcopy(partes_division)
+                    for p in partes_esta:
+                        p['creada_en_esta_liquidacion'] = int(p.get('numero') or 0) == nro
+                    bloque_div = {
+                        'tipo': 'division',
+                        'monto_propietario_total': total_div_str,
+                        'parte_creada': nro,
+                        'operaciones': partes_esta,
+                    }
+                    ops_liq = [
+                        o for o in _copy_ops.deepcopy(operaciones_incluidas)
+                        if not (
+                            isinstance(o, dict)
+                            and (o.get('tipo') or '').lower() == 'division'
+                        )
+                    ]
+                    ops_liq.append(bloque_div)
+
+                    liq_parte = mapa_partes.get(nro)
+                    if liq_parte is None:
+                        if monto_p <= 0:
+                            continue
+                        # Nueva parte con monto → crear liquidación hermana.
+                        es_primera = nro == 1
+                        liq_parte = LiquidacionPropietario.objects.create(
+                            propietario=propiedad.propietario,
+                            propiedad=propiedad,
+                            reserva=reserva_fk,
+                            contrato=contrato_fk,
+                            estado='pendiente',
+                            moneda=_resolver_moneda_liquidacion(
+                                contrato_fk=contrato_fk,
+                                operaciones_incluidas=ops_liq,
+                                post_moneda=request.POST.get('moneda'),
+                            ),
+                            cotizacion_dolar=cotizacion_dolar,
+                            monto_total_operacion=(
+                                monto_total if es_primera else monto_p
+                            ),
+                            monto_propietario=monto_p,
+                            monto_inmobiliaria=monto_inmobiliaria if es_primera else cero,
+                            monto_cochera=monto_cochera if es_primera else cero,
+                            monto_fondo_mantenimiento=(
+                                monto_fondo_mantenimiento if es_primera else cero
+                            ),
+                            comision_locador=comision_locador if es_primera else cero,
+                            comision_locatario=comision_locatario if es_primera else cero,
+                            fecha_desde=fd_p,
+                            fecha_hasta=fh_p,
+                            observaciones=observaciones,
+                            operaciones_incluidas=ops_liq,
+                            sucursal=request.user.sucursal,
+                            usuario_creacion=request.user,
+                        )
+                        liq_parte.calcular_monto_a_pagar()
+                        mapa_partes[nro] = liq_parte
+                        creadas_nuevas.append(liq_parte.id)
+                        continue
+
+                    # Actualizar hermana / esta.
+                    if liq_parte.pk == liquidacion.pk:
+                        continue  # se guarda abajo con el resto de campos
+                    liq_parte.operaciones_incluidas = [
+                        o for o in (liq_parte.operaciones_incluidas or [])
+                        if not (
+                            isinstance(o, dict)
+                            and (o.get('tipo') or '').lower() == 'division'
+                        )
+                    ] + [bloque_div]
+                    if monto_p > 0:
+                        liq_parte.monto_propietario = monto_p
+                        liq_parte.fecha_desde = fd_p
+                        liq_parte.fecha_hasta = fh_p
+                        if nro > 1:
+                            # Partes > 1: no llevan honorarios/cochera/fondo.
+                            liq_parte.monto_inmobiliaria = cero
+                            liq_parte.monto_cochera = cero
+                            liq_parte.monto_fondo_mantenimiento = cero
+                            liq_parte.comision_locador = cero
+                            liq_parte.comision_locatario = cero
+                            liq_parte.monto_total_operacion = monto_p
+                        liq_parte.save()
+                        liq_parte.calcular_monto_a_pagar()
+                    else:
+                        # Parte a 0: solo actualizar el plan JSON (queda pendiente).
+                        liq_parte.save(update_fields=['operaciones_incluidas'])
+
+                # Bloque division de ESTA liquidación
+                partes_esta = _copy_ops.deepcopy(partes_division)
+                for p in partes_esta:
+                    p['creada_en_esta_liquidacion'] = int(p.get('numero') or 0) == parte_esta_n
+                operaciones_incluidas = [
+                    o for o in operaciones_incluidas
+                    if not (
+                        isinstance(o, dict)
+                        and (o.get('tipo') or '').lower() == 'division'
+                    )
+                ]
+                operaciones_incluidas.append({
+                    'tipo': 'division',
+                    'monto_propietario_total': total_div_str,
+                    'parte_creada': parte_esta_n,
+                    'operaciones': partes_esta,
+                })
+            else:
+                creadas_nuevas = []
 
             liquidacion.propietario = propiedad.propietario
             liquidacion.propiedad = propiedad
@@ -36392,7 +36704,14 @@ def editar_liquidacion(request, liquidacion_id):
 
             liquidacion.calcular_monto_a_pagar()
 
-            messages.success(request, f'Liquidación #{liquidacion.id} actualizada.')
+            msg = f'Liquidación #{liquidacion.id} actualizada.'
+            if creadas_nuevas:
+                msg += (
+                    ' Se crearon liquidaciones por partes nuevas: '
+                    + ', '.join(f'#{i}' for i in creadas_nuevas)
+                    + '.'
+                )
+            messages.success(request, msg)
             return redirect('inmobiliaria:detalle_liquidacion', liquidacion_id=liquidacion.id)
         except Exception as e:
             messages.error(request, f'Error al editar la liquidación: {e}')
@@ -36405,11 +36724,42 @@ def editar_liquidacion(request, liquidacion_id):
     ).select_related('propietario').order_by('direccion')
 
     ops_restaurar = []
+    division_bootstrap = None
     for op in liquidacion.operaciones_incluidas or []:
         if not isinstance(op, dict):
             continue
         tipo = (op.get('tipo') or '').lower()
-        if tipo in ('division',):
+        if tipo == 'division':
+            import copy as _copy_div
+            from inmobiliaria.liquidacion_operacion import (
+                _parte_creada_division,
+                encadenar_fechas_partes_division,
+            )
+            partes_raw = encadenar_fechas_partes_division(
+                _copy_div.deepcopy(op.get('operaciones') or [])
+            )
+            parte_self = _parte_creada_division(liquidacion)
+            try:
+                parte_n = int((parte_self or {}).get('numero') or op.get('parte_creada') or 1)
+            except (TypeError, ValueError):
+                parte_n = 1
+            partes_bs = []
+            for p in partes_raw:
+                if not isinstance(p, dict):
+                    continue
+                partes_bs.append({
+                    'numero': int(p.get('numero') or 0),
+                    'desde': p.get('fecha_desde') or '',
+                    'hasta': p.get('fecha_hasta') or '',
+                    'monto': format_monto_argentino(p.get('monto') or 0),
+                })
+            total_plan = op.get('monto_propietario_total')
+            division_bootstrap = {
+                'activa': True,
+                'parteCreada': parte_n,
+                'montoPropietarioTotal': format_monto_argentino(total_plan or 0),
+                'partes': partes_bs,
+            }
             continue
         try:
             ops_restaurar.append({'tipo': tipo, 'id': str(int(op['id']))})
@@ -36417,6 +36767,19 @@ def editar_liquidacion(request, liquidacion_id):
             continue
 
     gastos_ids = [str(g.id) for g in liquidacion.gastos.all()]
+    # En edit, monto_propietario del form = total del plan si hay división
+    # (las partes se editan abajo); si no, el de esta liq.
+    monto_prop_form = liquidacion.monto_propietario or 0
+    if division_bootstrap and division_bootstrap.get('montoPropietarioTotal'):
+        # Usar total planificado para validar suma de partes.
+        from inmobiliaria.decimal_utils import parse_decimal_monto
+        try:
+            total_plan_dec = parse_decimal_monto(division_bootstrap['montoPropietarioTotal'])
+            if total_plan_dec > 0:
+                monto_prop_form = total_plan_dec
+        except Exception:
+            pass
+
     edit_bootstrap = {
         'liquidacion_id': liquidacion.id,
         'propiedad_id': liquidacion.propiedad_id,
@@ -36424,7 +36787,7 @@ def editar_liquidacion(request, liquidacion_id):
         'restaurarGastosIds': gastos_ids,
         'montosEditadosManualmente': True,
         'montoTotal': format_monto_argentino(liquidacion.monto_total_operacion or 0),
-        'montoPropietario': format_monto_argentino(liquidacion.monto_propietario or 0),
+        'montoPropietario': format_monto_argentino(monto_prop_form),
         'montoInmobiliaria': format_monto_argentino(liquidacion.monto_inmobiliaria or 0),
         'montoCochera': format_monto_argentino(liquidacion.monto_cochera or 0),
         'montoFondo': format_monto_argentino(liquidacion.monto_fondo_mantenimiento or 0),
@@ -36432,6 +36795,7 @@ def editar_liquidacion(request, liquidacion_id):
         'fechaHasta': liquidacion.fecha_hasta.strftime('%Y-%m-%d') if liquidacion.fecha_hasta else '',
         'comisionLocador': format_monto_argentino(liquidacion.comision_locador or 0),
         'comisionLocatario': format_monto_argentino(liquidacion.comision_locatario or 0),
+        'division': division_bootstrap,
     }
 
     context = {
@@ -36450,7 +36814,7 @@ def editar_liquidacion(request, liquidacion_id):
         'principal_liquidacion_inicial': False,
         'moneda_inicial': (liquidacion.moneda or 'ARS'),
         'monto_total': format_monto_argentino(liquidacion.monto_total_operacion or 0),
-        'monto_propietario_inicial': format_monto_argentino(liquidacion.monto_propietario or 0),
+        'monto_propietario_inicial': format_monto_argentino(monto_prop_form),
         'monto_inmobiliaria_inicial': format_monto_argentino(liquidacion.monto_inmobiliaria or 0),
         'monto_cochera_inicial': format_monto_argentino(liquidacion.monto_cochera or 0),
         'monto_fondo_inicial': format_monto_argentino(liquidacion.monto_fondo_mantenimiento or 0),

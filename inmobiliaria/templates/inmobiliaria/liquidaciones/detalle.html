@@ -98,6 +98,9 @@
                                     {% else %}
                                     <span class="badge bg-info text-dark">Otra liquidación</span>
                                     {% endif %}
+                                    {% if p.liquidacion_hermana_id %}
+                                    <a class="ms-1 small" href="{% url 'inmobiliaria:detalle_liquidacion' p.liquidacion_hermana_id %}">#{{ p.liquidacion_hermana_id }}</a>
+                                    {% endif %}
                                 </td>
                             </tr>
                             {% endfor %}
