@@ -179,8 +179,8 @@
                         <div id="bloque-montos-prop-por-op" class="card border-success mb-3 d-none">
                             <div class="card-body py-2">
                                 <div class="fw-semibold small text-success mb-2">
-                                    <i class="fas fa-list me-1"></i>Monto al propietario por cada operación
-                                    <span class="text-muted fw-normal">— editá cada una; la suma va al casillero de abajo</span>
+                                    <i class="fas fa-list me-1"></i>Monto y etiqueta por cada operación
+                                    <span class="text-muted fw-normal">— editá monto y la etiqueta que sale en GASTOS</span>
                                 </div>
                                 <div id="lista-montos-prop-por-op" class="row g-2"></div>
                             </div>
@@ -1164,6 +1164,8 @@ document.addEventListener('DOMContentLoaded', function() {
                            data-comision-locatario="${comLocat}"
                            data-fecha-desde="${op.fecha_inicio || ''}"
                            data-fecha-hasta="${op.fecha_fin || ''}"
+                           data-fecha-vencimiento="${op.fecha_vencimiento || ''}"
+                           data-etiqueta-libro="${escHtmlGasto(op.etiqueta_libro || op.label || '').replace(/"/g, '&quot;')}"
                            ${chkDisabled}></td>`
                     : `<td><input type="checkbox" class="form-check-input operacion-checkbox"
                            data-tipo="${op.tipo}"
@@ -1183,6 +1185,8 @@ document.addEventListener('DOMContentLoaded', function() {
                            data-comision-locatario="${comLocat}"
                            data-fecha-desde="${op.fecha_inicio || ''}"
                            data-fecha-hasta="${op.fecha_fin || ''}"
+                           data-fecha-vencimiento="${op.fecha_vencimiento || ''}"
+                           data-etiqueta-libro="${escHtmlGasto(op.etiqueta_libro || op.label || '').replace(/"/g, '&quot;')}"
                            ${chkDisabled}></td>`;
                 const tdProp = colProp ? `<td><small class="text-muted">${op.propiedad_label || '—'}</small></td>` : '';
                 html += `
@@ -2226,6 +2230,8 @@ document.addEventListener('DOMContentLoaded', function() {
         const tipo = cb.getAttribute('data-tipo') || '';
         const desde = cb.getAttribute('data-fecha-desde') || '';
         const hasta = cb.getAttribute('data-fecha-hasta') || '';
+        const etGuardada = (cb.getAttribute('data-etiqueta-libro') || '').trim();
+        if (etGuardada) return etGuardada;
         if (tipo === 'reserva') {
             let concepto = etiquetaConceptoOperacion(cb);
             const d = fechaCortaDesdeIso(desde);
@@ -2239,10 +2245,10 @@ document.addEventListener('DOMContentLoaded', function() {
             }
             return concepto;
         }
-        // Cuotas / contrato: mes de la cuota = fecha desde (inicio locación), NUNCA la hasta
-        // (ej. 09/09→08/10 no debe decir «octubre»).
+        // Cuotas: preferir mes del vencimiento (como el recibo), no la fecha hasta.
         if (tipo === 'contrato_cuota' || tipo === 'contrato' || tipo === 'contrato_operacion_principal') {
-            const per = periodoCortoDesdeIso(desde || hasta);
+            const fv = cb.getAttribute('data-fecha-vencimiento') || '';
+            const per = periodoCortoDesdeIso(fv || desde || hasta);
             return per ? `Alquiler a pagar // ${per}` : 'Alquiler a pagar';
         }
         let concepto = etiquetaConceptoOperacion(cb);
@@ -2347,8 +2353,12 @@ document.addEventListener('DOMContentLoaded', function() {
 
         // Conservar valores ya editados si la misma op sigue tildada
         const prev = {};
+        const prevEt = {};
         lista.querySelectorAll('.input-monto-prop-op').forEach(function(inp) {
             prev[inp.getAttribute('data-op-key')] = inp.value;
+        });
+        lista.querySelectorAll('.input-etiqueta-libro-op').forEach(function(inp) {
+            prevEt[inp.getAttribute('data-op-key')] = inp.value;
         });
 
         let html = '';
@@ -2362,9 +2372,17 @@ document.addEventListener('DOMContentLoaded', function() {
             } else {
                 valor = sugerido > 0.009 ? fmtMontoCampoLiq(sugerido) : '';
             }
+            let etValor = (prevEt[clave] != null && String(prevEt[clave]).trim() !== '')
+                ? prevEt[clave]
+                : label;
+            cb.setAttribute('data-etiqueta-libro', etValor);
             html +=
-                '<div class="col-12 col-md-6 col-xl-4">' +
-                '<label class="form-label small mb-0 text-truncate d-block" title="' + label.replace(/"/g, '&quot;') + '">' + label + '</label>' +
+                '<div class="col-12 col-lg-6">' +
+                '<label class="form-label small mb-0">Etiqueta en GASTOS</label>' +
+                '<input type="text" class="form-control form-control-sm input-etiqueta-libro-op mb-1" ' +
+                'data-op-key="' + clave.replace(/"/g, '') + '" maxlength="200" ' +
+                'value="' + String(etValor).replace(/"/g, '&quot;') + '">' +
+                '<label class="form-label small mb-0 text-muted">Monto al propietario</label>' +
                 '<input type="text" class="form-control form-control-sm input-monto-ar input-monto-prop-op" ' +
                 'data-op-key="' + clave.replace(/"/g, '') + '" inputmode="decimal" autocomplete="off" placeholder="0,00" value="' + String(valor).replace(/"/g, '') + '">' +
                 '</div>';
@@ -2382,6 +2400,33 @@ document.addEventListener('DOMContentLoaded', function() {
                 inp.value = n > 0.009 ? fmtMontoCampoLiq(n) : (inp.value.trim() ? fmtMontoCampoLiq(0) : '');
                 sincronizarMontoPropDesdePartes();
                 actualizarResumenLiquidacion();
+            });
+        });
+        lista.querySelectorAll('.input-etiqueta-libro-op').forEach(function(inp) {
+            inp.addEventListener('input', function() {
+                const clave = inp.getAttribute('data-op-key');
+                const et = (inp.value || '').trim();
+                document.querySelectorAll('.operacion-checkbox:checked').forEach(function(cb) {
+                    if (claveOperacionLiq(cb) === clave) {
+                        cb.setAttribute('data-etiqueta-libro', et || etiquetaResumenOperacion(cb));
+                    }
+                });
+                actualizarResumenLiquidacion({ preservarMontoProp: true });
+            });
+            inp.addEventListener('blur', function() {
+                const clave = inp.getAttribute('data-op-key');
+                let et = (inp.value || '').trim();
+                if (!et) {
+                    document.querySelectorAll('.operacion-checkbox:checked').forEach(function(cb) {
+                        if (claveOperacionLiq(cb) === clave) {
+                            cb.removeAttribute('data-etiqueta-libro');
+                            et = etiquetaResumenOperacion(cb);
+                            inp.value = et;
+                            cb.setAttribute('data-etiqueta-libro', et);
+                        }
+                    });
+                }
+                actualizarResumenLiquidacion({ preservarMontoProp: true });
             });
         });
 
@@ -2414,8 +2459,10 @@ document.addEventListener('DOMContentLoaded', function() {
                     if (inp) monto = leerMontoPropDeInputOp(inp);
                 }
                 if (monto <= 0.009) return;
+                const etResumen = (cb.getAttribute('data-etiqueta-libro') || '').trim()
+                    || etiquetaResumenOperacion(cb);
                 filasAFavor.push({
-                    concepto: etiquetaResumenOperacion(cb),
+                    concepto: etResumen,
                     monto: monto,
                 });
                 totalAFavor += monto;
@@ -2967,6 +3014,20 @@ document.addEventListener('DOMContentLoaded', function() {
                     monto: String(cb.getAttribute('data-monto-propietario') || '0'),
                 });
                 form.appendChild(inpM);
+                const et = (cb.getAttribute('data-etiqueta-libro') || '').trim()
+                    || etiquetaResumenOperacion(cb);
+                if (et) {
+                    const inpE = document.createElement('input');
+                    inpE.type = 'hidden';
+                    inpE.name = 'operacion_etiqueta[]';
+                    inpE.className = 'dynamic-operacion-seleccionada';
+                    inpE.value = JSON.stringify({
+                        tipo: tipo,
+                        id: id,
+                        etiqueta: et,
+                    });
+                    form.appendChild(inpE);
+                }
                 if (tipo === 'gasto_propietario') {
                     idsGastosDesdeOps.push(String(id));
                 }

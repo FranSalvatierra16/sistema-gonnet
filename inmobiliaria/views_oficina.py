@@ -416,7 +416,7 @@ def _descripcion_liquidacion_oficina_libro(liq):
     ref = re.sub(r'(?i)^contrato\s*#?\s*(\d+)$', r'Contrato #\1', ref)
     ref = re.sub(r'(?i)^reserva\s*#?\s*(\d+)$', r'Operación \1', ref)
 
-    # Preferir descripciones de las operaciones incluidas (alquileres del depto)
+    # Preferir etiquetas guardadas al liquidar (editables en el formulario).
     detalles = []
     for op in (getattr(liq, 'operaciones_incluidas', None) or []):
         if not isinstance(op, dict):
@@ -428,14 +428,21 @@ def _descripcion_liquidacion_oficina_libro(liq):
         if tipo == 'contrato_operacion_principal' or op.get('es_operacion_principal_honorarios'):
             continue
         d = (
-            op.get('descripcion')
-            or op.get('concepto_pago')
+            op.get('etiqueta_libro')
             or op.get('label')
+            or op.get('descripcion')
+            or op.get('concepto_pago')
             or ''
         ).strip()
         if d:
             # Acortar prefijo repetido "Contrato #N — "
             d = re.sub(r'(?i)^contrato\s*#?\s*\d+\s*[—\-–]\s*', '', d).strip() or d
+            # Ignorar descripción larga de cuota («Cuota 7/12 — …») si no es etiqueta de libro.
+            if (
+                re.match(r'(?i)^cuota\s+\d+', d)
+                and 'alquiler a pagar' not in d.lower()
+            ):
+                d = ''
             if d and d not in detalles:
                 detalles.append(d)
         if len(detalles) >= 4:
@@ -443,6 +450,33 @@ def _descripcion_liquidacion_oficina_libro(liq):
 
     if detalles:
         return f'{ref} — ' + '; '.join(detalles)
+
+    # Fallback: mes del vencimiento de las cuotas (no el período guardado viejo).
+    try:
+        from inmobiliaria.views import (
+            _cuotas_resueltas_liquidacion,
+            _etiqueta_libro_cuota_mensual,
+        )
+
+        cuotas = _cuotas_resueltas_liquidacion(liq) or []
+        periodos = []
+        for cq in cuotas:
+            et = _etiqueta_libro_cuota_mensual(cq)
+            if et and et not in periodos:
+                periodos.append(et)
+        if periodos:
+            # Ya vienen como «Alquiler a pagar // mes»
+            if len(periodos) == 1:
+                return f'{ref} — {periodos[0]}'
+            meses = []
+            for et in periodos:
+                if '//' in et:
+                    meses.append(et.split('//', 1)[1].strip())
+                else:
+                    meses.append(et)
+            return f'{ref} — Alquiler a pagar // {"; ".join(meses)}'
+    except Exception:
+        pass
 
     periodo = _periodo_liquidacion_libro(liq)
     if periodo:

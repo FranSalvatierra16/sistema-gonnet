@@ -31286,6 +31286,18 @@ def crear_liquidacion(request, reserva_id=None, contrato_id=None):
                 except (TypeError, ValueError, _json_ops_prop.JSONDecodeError):
                     continue
 
+            etiquetas_por_op = {}
+            for raw_e in request.POST.getlist('operacion_etiqueta[]'):
+                try:
+                    d_e = _json_ops_prop.loads(raw_e or '{}')
+                    t_e = str(d_e.get('tipo') or '').strip().lower()
+                    id_e = int(d_e.get('id'))
+                    et = (d_e.get('etiqueta') or '').strip()
+                    if et:
+                        etiquetas_por_op[f'{t_e}:{id_e}'] = et[:200]
+                except (TypeError, ValueError, _json_ops_prop.JSONDecodeError):
+                    continue
+
             operaciones_incluidas = []
             for item in request.POST.getlist('operaciones_seleccionadas[]'):
                 item = (item or '').strip()
@@ -31310,6 +31322,11 @@ def crear_liquidacion(request, reserva_id=None, contrato_id=None):
                     m_prop_op = montos_prop_por_op.get(f'{tipo}:{pk}')
                     if m_prop_op is not None and m_prop_op >= 0:
                         op_row['monto_propietario'] = str(m_prop_op.quantize(Decimal('0.01')))
+                    et_op = etiquetas_por_op.get(f'{tipo}:{pk}')
+                    if et_op:
+                        op_row['etiqueta_libro'] = et_op
+                        op_row['label'] = et_op
+                        op_row['descripcion'] = et_op
                     operaciones_incluidas.append(op_row)
 
             for o in operaciones_incluidas:
@@ -31326,6 +31343,12 @@ def crear_liquidacion(request, reserva_id=None, contrato_id=None):
                 ).first()
                 if cq and cq.estado in ('pendiente', 'vencida'):
                     o['anticipada'] = True
+                # Si no vino etiqueta del form, sugerir por vencimiento de la cuota.
+                if cq and not (o.get('etiqueta_libro') or o.get('descripcion')):
+                    et_auto = _etiqueta_libro_cuota_mensual(cq)
+                    o['etiqueta_libro'] = et_auto
+                    o['label'] = et_auto
+                    o['descripcion'] = et_auto
 
             # Vínculo al recibo de cobranza (si se liquidó desde ese movimiento).
             mov_cobro_raw = (request.POST.get('movimiento_cobro_id') or '').strip()
@@ -33017,6 +33040,35 @@ def _concepto_pago_liquidacion_operacion(tipo, contrato=None, *, es_primera_cuot
     return 'Alquiler'
 
 
+_MESES_ETIQUETA_LIBRO = (
+    'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+    'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
+)
+
+
+def _etiqueta_libro_desde_fecha(fecha):
+    """Ej. «octubre de 2026» a partir de una fecha."""
+    if not fecha:
+        return ''
+    try:
+        return f'{_MESES_ETIQUETA_LIBRO[fecha.month - 1]} de {fecha.year}'
+    except (IndexError, AttributeError, TypeError):
+        return ''
+
+
+def _etiqueta_libro_cuota_mensual(cuota):
+    """
+    Etiqueta del libro de GASTOS para una cuota.
+    Usa el mes del vencimiento (mismo criterio que el recibo: «SALDO OCTUBRE»).
+    """
+    fv = getattr(cuota, 'fecha_vencimiento', None)
+    per = _etiqueta_libro_desde_fecha(fv)
+    if not per:
+        occ_d, _ = _periodo_ocupacion_cuota_mensual(cuota)
+        per = _etiqueta_libro_desde_fecha(occ_d)
+    return f'Alquiler a pagar // {per}' if per else 'Alquiler a pagar'
+
+
 def _movimiento_patron_cobro_alquiler_base(movimiento) -> bool:
     """Patrones de recibo / contrato / reserva (sin códigos numéricos de concepto)."""
     from inmobiliaria.views_cuentas_bancarias import _concepto_detalle_es_contrato
@@ -34665,6 +34717,7 @@ def _operaciones_gastos_pendientes_data(
             es_primera = False
             comisiones = {}
             tipo_fila = 'Proporcional' if getattr(cuota, 'es_proporcional', False) else 'Cuota mensual'
+            etiqueta_libro = _etiqueta_libro_cuota_mensual(cuota)
             fila = {
                 'tipo': 'contrato_cuota',
                 'tipo_display': tipo_fila,
@@ -34687,8 +34740,11 @@ def _operaciones_gastos_pendientes_data(
                     )
                     + f' — {nombre_inq}{suf}'
                 ),
+                'etiqueta_libro': etiqueta_libro,
+                'label': etiqueta_libro,
                 'fecha_inicio': fi_s,
                 'fecha_fin': fh_s,
+                'fecha_vencimiento': fv.strftime('%Y-%m-%d') if fv else '',
                 'monto_total': str(monto_mes),
                 'monto_pagado': '0' if anticipada else str(monto_mes),
                 'monto_propietario': str(mp),
@@ -35735,18 +35791,37 @@ def _filas_alquiler_desde_operaciones_incluidas(liquidacion, monto_prop_total):
             periodo = _periodo_texto_rango_fechas(fecha_entrada, fecha_salida)
             detalle = f'ALQUILER POR DÍA // {periodo}' if periodo else 'ALQUILER POR DÍA'
         elif tipo == 'contrato_cuota':
-            cq = CuotaMensual.objects.filter(
-                pk=oid, contrato__propiedad_id=liquidacion.propiedad_id
-            ).select_related('contrato').first()
-            if cq:
-                fecha_entrada, fecha_salida = _periodo_ocupacion_cuota_mensual(cq)
-                # Mes de la cuota = inicio del período de locación (no la fecha hasta).
-                periodo = _periodo_mes_anio_liquidacion(fecha_entrada or cq.fecha_vencimiento)
-                detalle = (
-                    f'ALQUILER A PAGAR // {periodo}' if periodo else 'ALQUILER A PAGAR'
-                )
+            et_guardada = (
+                (op.get('etiqueta_libro') or op.get('label') or op.get('descripcion') or '')
+                .strip()
+            )
+            # Si la etiqueta guardada es solo el texto del libro (no la descripción larga
+            # de la fila de selección), usarla tal cual.
+            if et_guardada and (
+                'alquiler a pagar' in et_guardada.lower()
+                or '//' in et_guardada
+            ):
+                detalle = et_guardada.upper()
+                cq = CuotaMensual.objects.filter(
+                    pk=oid, contrato__propiedad_id=liquidacion.propiedad_id
+                ).select_related('contrato').first()
+                if cq:
+                    fecha_entrada, fecha_salida = _periodo_ocupacion_cuota_mensual(cq)
             else:
-                detalle = 'ALQUILER A PAGAR'
+                cq = CuotaMensual.objects.filter(
+                    pk=oid, contrato__propiedad_id=liquidacion.propiedad_id
+                ).select_related('contrato').first()
+                if cq:
+                    fecha_entrada, fecha_salida = _periodo_ocupacion_cuota_mensual(cq)
+                    # Mes = vencimiento (mismo criterio que el recibo).
+                    periodo = _periodo_mes_anio_liquidacion(
+                        cq.fecha_vencimiento or fecha_entrada
+                    )
+                    detalle = (
+                        f'ALQUILER A PAGAR // {periodo}' if periodo else 'ALQUILER A PAGAR'
+                    )
+                else:
+                    detalle = 'ALQUILER A PAGAR'
         elif tipo == 'contrato_operacion_principal':
             detalle = 'OPERACIÓN PRINCIPAL'
             periodo = _periodo_mes_anio_liquidacion(liquidacion.fecha_desde) or _periodo_mes_anio_liquidacion(
@@ -36610,6 +36685,18 @@ def editar_liquidacion(request, liquidacion_id):
                 except (TypeError, ValueError, _json_ops_prop.JSONDecodeError):
                     continue
 
+            etiquetas_por_op = {}
+            for raw_e in request.POST.getlist('operacion_etiqueta[]'):
+                try:
+                    d_e = _json_ops_prop.loads(raw_e or '{}')
+                    t_e = str(d_e.get('tipo') or '').strip().lower()
+                    id_e = int(d_e.get('id'))
+                    et = (d_e.get('etiqueta') or '').strip()
+                    if et:
+                        etiquetas_por_op[f'{t_e}:{id_e}'] = et[:200]
+                except (TypeError, ValueError, _json_ops_prop.JSONDecodeError):
+                    continue
+
             operaciones_incluidas = []
             for item in request.POST.getlist('operaciones_seleccionadas[]'):
                 item = (item or '').strip()
@@ -36634,6 +36721,18 @@ def editar_liquidacion(request, liquidacion_id):
                     m_prop_op = montos_prop_por_op.get(f'{tipo}:{pk}')
                     if m_prop_op is not None and m_prop_op >= 0:
                         op_row['monto_propietario'] = str(m_prop_op.quantize(Decimal('0.01')))
+                    et_op = etiquetas_por_op.get(f'{tipo}:{pk}')
+                    if et_op:
+                        op_row['etiqueta_libro'] = et_op
+                        op_row['label'] = et_op
+                        op_row['descripcion'] = et_op
+                    elif tipo == 'contrato_cuota':
+                        cq_et = CuotaMensual.objects.filter(pk=pk).first()
+                        if cq_et:
+                            et_auto = _etiqueta_libro_cuota_mensual(cq_et)
+                            op_row['etiqueta_libro'] = et_auto
+                            op_row['label'] = et_auto
+                            op_row['descripcion'] = et_auto
                     operaciones_incluidas.append(op_row)
 
             import copy as _copy_ops
