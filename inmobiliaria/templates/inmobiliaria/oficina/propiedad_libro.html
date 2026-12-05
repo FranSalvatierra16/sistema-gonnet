@@ -382,8 +382,8 @@
                         {% endif %}>
                         <td class="text-nowrap">{% if f.es_subtotal_hasta_fecha %}—{% else %}{{ f.fecha|date:"d/m/Y" }}{% endif %}</td>
                         <td class="desc-libro" title="{{ f.descripcion|default:'' }}">
-                            {% if f.es_inicio_caja or f.es_subtotal_hasta_fecha %}<strong>{{ f.descripcion }}</strong>
-                            {% else %}{{ f.descripcion }}{% endif %}
+                            {% if f.es_inicio_caja or f.es_subtotal_hasta_fecha %}<strong class="texto-descripcion-libro">{{ f.descripcion }}</strong>
+                            {% else %}<span class="texto-descripcion-libro">{{ f.descripcion }}</span>{% endif %}
                             {% if f.url_operacion %}
                             <a href="{{ f.url_operacion }}"
                                target="_blank"
