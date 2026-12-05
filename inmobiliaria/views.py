@@ -17112,7 +17112,14 @@ def nuevo_movimiento(request, numero_caja=None):
 
                 movimiento.save()
                 from inmobiliaria.models.caja import _es_comprobante_placeholder
-                if _es_comprobante_placeholder(getattr(movimiento, 'numero_liquidacion', None)):
+                # Egreso normal: no generar N° de recibo (sí en ingreso o contrasiento).
+                if _movimiento_egreso_sin_recibo(movimiento):
+                    nl = (getattr(movimiento, 'numero_liquidacion', None) or '').strip()
+                    if not nl or _es_comprobante_placeholder(nl):
+                        if nl:
+                            movimiento.numero_liquidacion = ''
+                            movimiento.save(update_fields=['numero_liquidacion'])
+                elif _es_comprobante_placeholder(getattr(movimiento, 'numero_liquidacion', None)):
                     _asignar_numero_recibo_a_movimiento(
                         movimiento, sucursal=request.user.sucursal
                     )
@@ -24276,13 +24283,37 @@ def _total_medios_pago_operacion_request(request):
     )
 
 
+_RE_CONTRASIENTO_RECIBO = re.compile(
+    r'operaci[oó]n\s+anulada|contrasiento',
+    re.IGNORECASE,
+)
+
+
+def _concepto_es_contrasiento_recibo(concepto) -> bool:
+    """True si el egreso es un contrasiento (único egreso que puede llevar N° de recibo)."""
+    return bool(_RE_CONTRASIENTO_RECIBO.search(concepto or ''))
+
+
+def _movimiento_egreso_sin_recibo(movimiento) -> bool:
+    """Egresos comunes no llevan número de recibo; el contrasiento sí puede."""
+    tipo = getattr(movimiento, 'tipo', None)
+    es_egreso = tipo in (TipoMovimientoCajaEnum.EGRESO, 'EG', 'egreso')
+    if not es_egreso:
+        return False
+    return not _concepto_es_contrasiento_recibo(getattr(movimiento, 'concepto', None))
+
+
 def _asignar_numero_recibo_a_movimiento(movimiento, sucursal=None):
     """
     Asigna numero_liquidacion al movimiento (contador de sucursal o fallback M-000123).
     No sobrescribe si ya tiene número real (ignora placeholders tipo 0000-00000000).
     Si ya existe Recibo vinculado, sincroniza ese número.
+    No asigna a egresos normales (solo ingreso o contrasiento).
     """
     from inmobiliaria.models.caja import _es_comprobante_placeholder
+
+    if _movimiento_egreso_sin_recibo(movimiento):
+        return (getattr(movimiento, 'numero_liquidacion', None) or '') or ''
 
     actual = (getattr(movimiento, 'numero_liquidacion', None) or '').strip()
     if actual and not _es_comprobante_placeholder(actual):
