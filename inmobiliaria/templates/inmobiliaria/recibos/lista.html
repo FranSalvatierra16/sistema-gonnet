@@ -94,7 +94,7 @@
                 <tbody>
                     {% for f in filas %}
                     <tr>
-                        <td class="text-nowrap">{{ f.fecha|date:"d/m/Y H:i" }}</td>
+                        <td class="text-nowrap">{% if f.fecha %}{{ f.fecha|date:"d/m/Y" }}{% else %}—{% endif %}</td>
                         <td>{% if f.movimiento_id %}{{ f.movimiento_id }}{% else %}—{% endif %}</td>
                         <td><code>{{ f.numero }}</code></td>
                         <td>{% if f.cliente_id %}{{ f.cliente_id }}{% else %}—{% endif %}</td>

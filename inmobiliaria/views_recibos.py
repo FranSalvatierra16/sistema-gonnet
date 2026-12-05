@@ -1,18 +1,23 @@
 """Consulta de recibos (estilo sistema legacy: por fecha, número, propiedad, movimiento)."""
-from datetime import datetime
+from datetime import datetime, time, timedelta
 from decimal import Decimal
+import logging
 import re
+import traceback
 
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import ObjectDoesNotExist
 from django.core.paginator import EmptyPage, PageNotAnInteger, Paginator
 from django.db.models import Q
-from django.http import HttpResponseForbidden
+from django.http import HttpResponse, HttpResponseForbidden
 from django.shortcuts import render
 from django.urls import reverse
 from django.utils import timezone
 
 from inmobiliaria.models import MovimientoCaja, Recibo, Reserva
 from inmobiliaria.models.caja import TipoMovimientoCajaEnum
+
+logger = logging.getLogger(__name__)
 
 _RE_OP = re.compile(r'Operaci[oó]n\s*#?\s*(\d+)', re.I)
 
@@ -24,6 +29,13 @@ def _parse_fecha(s):
         return datetime.strptime(s.strip(), '%Y-%m-%d').date()
     except ValueError:
         return None
+
+
+def _aware_day_start(d):
+    naive = datetime.combine(d, time.min)
+    if timezone.is_naive(naive):
+        return timezone.make_aware(naive)
+    return naive
 
 
 def _nombre_persona(persona):
@@ -52,6 +64,26 @@ def _reserva_id_desde_concepto(texto):
     return int(m.group(1)) if m else None
 
 
+def _reserva_segura(recibo):
+    """Evita 500 si el FK de reserva quedó huérfano."""
+    if not recibo or not getattr(recibo, 'reserva_id', None):
+        return None
+    try:
+        return recibo.reserva
+    except ObjectDoesNotExist:
+        return None
+
+
+def _fecha_fila(mov, recibo):
+    """Fecha a mostrar: transferencia (date) o emisión/movimiento (datetime)."""
+    fecha = getattr(mov, 'fecha_transferencia', None)
+    if fecha is None and recibo is not None:
+        fecha = getattr(recibo, 'fecha_emision', None)
+    if fecha is None:
+        fecha = getattr(mov, 'fecha', None)
+    return fecha
+
+
 def _fila_desde_movimiento(mov, recibo=None, reserva=None, contrato=None):
     prop = mov.propiedad
     cli = None
@@ -59,8 +91,8 @@ def _fila_desde_movimiento(mov, recibo=None, reserva=None, contrato=None):
     reserva_id = None
     cliente_id = None
 
-    if recibo and recibo.reserva_id:
-        reserva = reserva or recibo.reserva
+    if reserva is None and recibo is not None:
+        reserva = _reserva_segura(recibo)
     if not reserva:
         rid = _reserva_id_desde_concepto(
             f'{mov.concepto or ""} {getattr(mov, "concepto_detalle", "") or ""}'
@@ -70,7 +102,10 @@ def _fila_desde_movimiento(mov, recibo=None, reserva=None, contrato=None):
 
     if reserva:
         reserva_id = reserva.id
-        cli = reserva.cliente
+        try:
+            cli = reserva.cliente
+        except ObjectDoesNotExist:
+            cli = None
         url_caratula = reverse('inmobiliaria:caratula_reserva', args=[reserva.id])
     elif contrato:
         cli = getattr(contrato, 'inquilino', None)
@@ -81,10 +116,7 @@ def _fila_desde_movimiento(mov, recibo=None, reserva=None, contrato=None):
 
     numero = (recibo.numero_recibo if recibo else None) or (mov.numero_liquidacion or '').strip() or '—'
     monto = recibo.monto_este_pago if recibo and recibo.monto_este_pago is not None else _monto_movimiento(mov)
-    # Misma regla que el recibo impreso / caja: priorizar fecha de transferencia.
-    fecha = getattr(mov, 'fecha_transferencia', None)
-    if fecha is None:
-        fecha = recibo.fecha_emision if recibo and recibo.fecha_emision else mov.fecha
+    fecha = _fecha_fila(mov, recibo)
 
     return {
         'id': recibo.id if recibo else f'm{mov.id}',
@@ -103,8 +135,7 @@ def _fila_desde_movimiento(mov, recibo=None, reserva=None, contrato=None):
     }
 
 
-@login_required
-def lista_recibos(request):
+def _lista_recibos_impl(request):
     """
     Consulta de recibos de la sucursal, con pestañas:
     fecha | número | propiedad | movimiento
@@ -112,7 +143,10 @@ def lista_recibos(request):
     Fuente: movimientos de ingreso con número de recibo (numero_liquidacion),
     enriquecidos con la tabla Recibo cuando existe (no solo el primero).
     """
-    sucursal = getattr(request.user, 'sucursal', None)
+    try:
+        sucursal = request.user.sucursal
+    except ObjectDoesNotExist:
+        sucursal = None
     if not sucursal:
         return HttpResponseForbidden('Tu usuario no tiene sucursal asignada.')
 
@@ -147,10 +181,11 @@ def lista_recibos(request):
     )
 
     def _aplicar_filtros_periodo(queryset):
+        # Rango aware (evita fecha__date, más usable por índice en Postgres).
         if fecha_desde:
-            queryset = queryset.filter(fecha__date__gte=fecha_desde)
+            queryset = queryset.filter(fecha__gte=_aware_day_start(fecha_desde))
         if fecha_hasta:
-            queryset = queryset.filter(fecha__date__lte=fecha_hasta)
+            queryset = queryset.filter(fecha__lt=_aware_day_start(fecha_hasta + timedelta(days=1)))
         if q:
             queryset = queryset.filter(
                 Q(numero_liquidacion__icontains=q)
@@ -194,19 +229,21 @@ def lista_recibos(request):
 
     movs = list(page_obj.object_list)
     mov_ids = [m.id for m in movs]
-    recibos_por_mov = {
-        r.movimiento_caja_id: r
+    recibos_por_mov = {}
+    if mov_ids:
         for r in Recibo.objects.filter(movimiento_caja_id__in=mov_ids).select_related(
             'reserva', 'reserva__cliente', 'propiedad'
-        )
-    }
+        ):
+            recibos_por_mov[r.movimiento_caja_id] = r
 
     # Prefetch reservas referenciadas en concepto (las que no tienen Recibo).
     reserva_ids = set()
     for m in movs:
         if m.id in recibos_por_mov:
             continue
-        rid = _reserva_id_desde_concepto(f'{m.concepto or ""} {getattr(m, "concepto_detalle", "") or ""}')
+        rid = _reserva_id_desde_concepto(
+            f'{m.concepto or ""} {getattr(m, "concepto_detalle", "") or ""}'
+        )
         if rid:
             reserva_ids.add(rid)
     reservas_map = {
@@ -217,11 +254,11 @@ def lista_recibos(request):
     filas = []
     for m in movs:
         recibo = recibos_por_mov.get(m.id)
-        reserva = None
-        if recibo and recibo.reserva_id:
-            reserva = recibo.reserva
-        else:
-            rid = _reserva_id_desde_concepto(f'{m.concepto or ""} {getattr(m, "concepto_detalle", "") or ""}')
+        reserva = _reserva_segura(recibo) if recibo else None
+        if reserva is None:
+            rid = _reserva_id_desde_concepto(
+                f'{m.concepto or ""} {getattr(m, "concepto_detalle", "") or ""}'
+            )
             if rid:
                 reserva = reservas_map.get(rid)
         filas.append(_fila_desde_movimiento(m, recibo=recibo, reserva=reserva))
@@ -239,3 +276,20 @@ def lista_recibos(request):
             'total': paginator.count,
         },
     )
+
+
+@login_required
+def lista_recibos(request):
+    try:
+        return _lista_recibos_impl(request)
+    except Exception:
+        logger.exception('Error en consulta de recibos')
+        if getattr(request.user, 'is_superuser', False) or request.GET.get('diag') == '1':
+            return HttpResponse(
+                '<h1>Error en consulta de recibos</h1><pre style="white-space:pre-wrap">'
+                + traceback.format_exc()
+                + '</pre>',
+                status=500,
+                content_type='text/html; charset=utf-8',
+            )
+        raise
