@@ -31776,6 +31776,10 @@ def crear_liquidacion(request, reserva_id=None, contrato_id=None):
                         fd_esta = fd_liq
                         fh_esta = fh_liq
                         monto_prop_esta = monto_propietario
+                    # Por día: el período liquidado es la estadía, no las fechas de cada parte de pago.
+                    if reserva and getattr(reserva, 'fecha_inicio', None):
+                        fd_esta = reserva.fecha_inicio
+                        fh_esta = reserva.fecha_fin or reserva.fecha_inicio
                     es_primera = idx_parte == 0
                     cero = Decimal('0')
                     creadas.append(LiquidacionPropietario.objects.create(
@@ -31994,12 +31998,11 @@ def crear_liquidacion(request, reserva_id=None, contrato_id=None):
                 context['monto_propietario_inicial'] = format_monto_argentino(reserva.liq_monto_propietario)
             if reserva.liq_monto_inmobiliaria is not None:
                 context['monto_inmobiliaria_inicial'] = format_monto_argentino(reserva.liq_monto_inmobiliaria)
-        # Desde recibo: fecha = cobro; monto = pendiente a liquidar (no de más).
+        # Desde recibo: monto = pendiente a liquidar. El período sigue siendo la estadía
+        # (entrada→salida), no el día del cobro.
         if movimiento_cobro and datos_cobro and datos_cobro.get('ok'):
-            fc = datos_cobro.get('fecha_cobranza') or _fecha_cobranza_movimiento(movimiento_cobro)
-            if fc:
-                context['fecha_desde'] = fc
-                context['fecha_hasta'] = fc
+            context['fecha_desde'] = reserva.fecha_inicio or context.get('fecha_desde')
+            context['fecha_hasta'] = reserva.fecha_fin or context.get('fecha_hasta')
             context['liquidacion_desde_recibo'] = True
             if not saldo_liq['completa'] and saldo_liq['pendiente'] > 0:
                 context['monto_propietario_inicial'] = format_monto_argentino(saldo_liq['pendiente'])
@@ -35127,12 +35130,16 @@ def _periodo_fechas_desde_cuotas(cuotas):
 
 
 def _periodo_liquidado_display(liquidacion):
-    """Período a mostrar: mes(es) de locación de las cuotas, no el vencimiento."""
+    """Período a mostrar: mes(es) de locación / estadía, no el vencimiento ni la parte de pago."""
     cuotas = _cuotas_resueltas_liquidacion(liquidacion)
     if cuotas:
         d, h = _periodo_fechas_desde_cuotas(cuotas)
         if d:
             return d, h
+    # Por día: entrada→salida de la reserva (aunque el pago esté dividido).
+    reserva = getattr(liquidacion, 'reserva', None)
+    if reserva and getattr(reserva, 'fecha_inicio', None):
+        return reserva.fecha_inicio, reserva.fecha_fin or reserva.fecha_inicio
     return getattr(liquidacion, 'fecha_desde', None), getattr(liquidacion, 'fecha_hasta', None)
 
 
@@ -35282,18 +35289,15 @@ def _fechas_parte_division_liquidacion(liquidacion):
 
 
 def _fechas_alquiler_liquidacion(liquidacion):
-    """Fechas de entrada/salida para la fila de alquiler (parte dividida, liquidación o reserva)."""
+    """Fechas de entrada/salida de la estadía (reserva por día manda sobre la parte de pago)."""
+    reserva = getattr(liquidacion, 'reserva', None)
+    if reserva and getattr(reserva, 'fecha_inicio', None):
+        return reserva.fecha_inicio, reserva.fecha_fin or reserva.fecha_inicio
     fecha_desde, fecha_hasta = _fechas_parte_division_liquidacion(liquidacion)
     if not fecha_desde:
         fecha_desde = liquidacion.fecha_desde
     if not fecha_hasta:
         fecha_hasta = liquidacion.fecha_hasta
-    reserva = getattr(liquidacion, 'reserva', None)
-    if reserva:
-        if not fecha_desde and reserva.fecha_inicio:
-            fecha_desde = reserva.fecha_inicio
-        if not fecha_hasta and reserva.fecha_fin:
-            fecha_hasta = reserva.fecha_fin
     return fecha_desde, fecha_hasta
 
 
@@ -36568,6 +36572,9 @@ def editar_liquidacion(request, liquidacion_id):
                     monto_p = parse_decimal_es(parte_spec.get('monto'))
                     fd_p = datetime.strptime(parte_spec['fecha_desde'], '%Y-%m-%d').date()
                     fh_p = datetime.strptime(parte_spec['fecha_hasta'], '%Y-%m-%d').date()
+                    if reserva_fk and getattr(reserva_fk, 'fecha_inicio', None):
+                        fd_p = reserva_fk.fecha_inicio
+                        fh_p = reserva_fk.fecha_fin or reserva_fk.fecha_inicio
                     partes_esta = _copy_ops.deepcopy(partes_division)
                     for p in partes_esta:
                         p['creada_en_esta_liquidacion'] = int(p.get('numero') or 0) == nro
