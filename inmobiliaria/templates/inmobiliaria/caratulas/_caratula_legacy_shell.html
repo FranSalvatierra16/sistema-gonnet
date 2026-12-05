@@ -17,6 +17,9 @@
             </div>
         </div>
         <div class="caratula-legacy-meta">
+            {% if cl.depto_asegurado %}
+            <div class="caratula-meta-asegurado" title="Departamento asegurado en el período de la operación">A</div>
+            {% endif %}
             <div><strong>NUMERO ORIGINAL</strong> <span class="caratula-meta-valor">{{ cl.numero_original }}</span></div>
             <div class="caratula-meta-numero">
                 <strong>NUMERO</strong> <span class="caratula-numero-op">{{ cl.numero_operacion }}</span>

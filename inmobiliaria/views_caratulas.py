@@ -44,6 +44,20 @@ def _aware_day_end_exclusive(d):
     return _aware_day_start(d + timedelta(days=1))
 
 
+def _operacion_en_periodo_asegurado(propiedad, fecha_inicio, fecha_fin):
+    """True si el rango de la operación se solapa con una Disponibilidad marcada asegurado."""
+    if not propiedad or not fecha_inicio or not fecha_fin:
+        return False
+    from inmobiliaria.models import Disponibilidad
+
+    return Disponibilidad.objects.filter(
+        propiedad=propiedad,
+        asegurado=True,
+        fecha_inicio__lte=fecha_fin,
+        fecha_fin__gte=fecha_inicio,
+    ).exists()
+
+
 # Evita cargar miles de filas en memoria al listar carátulas sin filtro de texto.
 LISTA_CARATULAS_MAX_FILAS = 2000
 
@@ -3792,6 +3806,9 @@ def _build_legacy_reserva(
         'muestra_locacion_mensual': False,
         'carpeta': '—',
         'tipo_operacion_str': tipo_operacion_str,
+        'depto_asegurado': _operacion_en_periodo_asegurado(
+            prop, reserva.fecha_inicio, reserva.fecha_fin
+        ),
     }
 
 
@@ -3970,6 +3987,9 @@ def _build_legacy_contrato(
         'muestra_locacion_mensual': True,
         'carpeta': _normalizar_carpeta(carpeta_override) if carpeta_override else '—',
         'tipo_operacion_str': tipo_label,
+        'depto_asegurado': _operacion_en_periodo_asegurado(
+            prop, contrato.fecha_inicio, contrato.fecha_fin
+        ),
     }
 
 
@@ -5567,6 +5587,7 @@ def imprimir_caratula_reserva(request, reserva_id):
         ),
         'cliente_nombre': _nombre_cliente_papel(reserva.cliente),
         'cl': cl,
+        'depto_asegurado': cl.get('depto_asegurado', False),
         'fecha_desde': reserva.fecha_inicio,
         'fecha_hasta': reserva.fecha_fin,
         'hora_desde': reserva.hora_ingreso,
@@ -5649,6 +5670,7 @@ def imprimir_caratula_contrato(request, contrato_id):
         ),
         'cliente_nombre': _nombre_cliente_papel(contrato.inquilino),
         'cl': cl,
+        'depto_asegurado': cl.get('depto_asegurado', False),
         'fecha_desde': contrato.fecha_inicio,
         'fecha_hasta': contrato.fecha_fin,
         'hora_desde': None,

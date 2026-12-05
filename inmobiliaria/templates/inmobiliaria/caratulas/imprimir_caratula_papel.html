@@ -37,6 +37,15 @@
             text-align: center;
             border-bottom: 2px solid #000;
             padding-bottom: 4px;
+            position: relative;
+        }
+        h1.rubro .marca-asegurado {
+            position: absolute;
+            right: 0;
+            top: 0;
+            font-size: 18pt;
+            font-weight: 800;
+            letter-spacing: 0.02em;
         }
         .meta-grid {
             display: grid;
@@ -197,7 +206,7 @@
         <button type="button" onclick="window.print()">Imprimir / PDF</button>
     </div>
 
-    <h1 class="rubro">{{ rubro_title }}</h1>
+    <h1 class="rubro">{{ rubro_title }}{% if depto_asegurado %}<span class="marca-asegurado" title="Departamento asegurado"> A</span>{% endif %}</h1>
 
     <div class="meta-grid">
         <div><strong>Nº OPERACIÓN</strong><span class="meta-valor meta-valor-numero">{{ numero_display }}</span></div>
