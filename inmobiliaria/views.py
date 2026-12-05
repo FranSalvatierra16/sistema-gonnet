@@ -35568,13 +35568,30 @@ def _monto_propietario_sugerido_operacion_incluida(liquidacion, op):
 
 def _filas_alquiler_desde_operaciones_incluidas(liquidacion, monto_prop_total):
     """
-    Una fila Haber por cada operación incluida (p. ej. varios alquileres por día).
-    Si no hay ops o no aportan montos, devuelve [].
+    Filas Haber por operaciones incluidas.
+    Deduplica la misma reserva/cuota y, si el pago está dividido (o hay varias
+    filas idénticas de alquiler), deja UNA sola línea con el monto de esta liquidación.
     """
-    ops = [
+    from inmobiliaria.liquidacion_operacion import _parte_creada_division
+
+    ops_raw = [
         o for o in (liquidacion.operaciones_incluidas or [])
         if isinstance(o, dict) and (o.get('tipo') or '').lower() != 'division'
     ]
+    # Evitar 3 filas iguales cuando la misma reserva quedó repetida en el JSON.
+    ops = []
+    vistos = set()
+    for o in ops_raw:
+        tipo_k = (o.get('tipo') or '').strip().lower()
+        try:
+            id_k = int(o.get('id'))
+        except (TypeError, ValueError):
+            continue
+        clave = (tipo_k, id_k)
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        ops.append(o)
     if not ops:
         return []
 
@@ -35668,10 +35685,37 @@ def _filas_alquiler_desde_operaciones_incluidas(liquidacion, monto_prop_total):
     if not filas:
         return []
 
+    objetivo = Decimal(str(monto_prop_total or 0)).quantize(Decimal('0.01'))
+    alquileres = [f for f in filas if f.get('es_alquiler')]
+    otros = [f for f in filas if not f.get('es_alquiler')]
+    hay_division = _parte_creada_division(liquidacion) is not None
+    mismas_estadia = (
+        len(alquileres) > 1
+        and len({
+            (
+                f.get('detalle'),
+                f.get('fecha_entrada'),
+                f.get('fecha_salida'),
+            )
+            for f in alquileres
+        }) == 1
+    )
+    # Pago dividido o la misma estadía repetida N veces → una sola línea de alquiler.
+    if len(alquileres) > 1 and (hay_division or mismas_estadia):
+        base = dict(alquileres[0])
+        haber = objetivo if objetivo > Decimal('0.01') else sum(
+            (f['haber'] for f in alquileres), Decimal('0')
+        )
+        base['haber'] = haber.quantize(Decimal('0.01'))
+        if base.get('dias') and base['haber'] > Decimal('0.01'):
+            base['precio_dia'] = (
+                base['haber'] / Decimal(str(base['dias']))
+            ).quantize(Decimal('0.01'))
+        return [base] + otros
+
     # Si hay total de liquidación y los montos por op no coinciden (liq. vieja / editada),
     # prorratear para que el haber sume el monto al propietario.
     suma = sum(montos, Decimal('0'))
-    objetivo = Decimal(str(monto_prop_total or 0)).quantize(Decimal('0.01'))
     if objetivo > Decimal('0.01') and suma > Decimal('0.01') and abs(suma - objetivo) > Decimal('0.05'):
         factor = objetivo / suma
         acumulado = Decimal('0')
