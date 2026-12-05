@@ -34438,7 +34438,9 @@ def _operaciones_gastos_pendientes_data(
                 )
             )
 
-            saldo_liq = saldo_liquidacion_reserva(reserva)
+            saldo_liq = saldo_liquidacion_reserva(
+                reserva, excepto_liquidacion_id=excepto_liquidacion_id
+            )
 
             # Filas de referencia: tramos ya liquidados (no editables / no tildables).
             if saldo_liq['tiene_liquidaciones']:

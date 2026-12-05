@@ -324,12 +324,21 @@ def monto_propietario_ya_liquidado_reserva(reserva, liquidaciones=None) -> Decim
     return total.quantize(Decimal('0.01'))
 
 
-def saldo_liquidacion_reserva(reserva, liquidaciones=None) -> dict:
+def saldo_liquidacion_reserva(reserva, liquidaciones=None, excepto_liquidacion_id=None) -> dict:
     """
     Estado de liquidación parcial de una reserva.
     corresponde = total al propietario; liquidado = suma de liquidaciones; pendiente = resto.
+    Si excepto_liquidacion_id, esa liquidación no cuenta (al editarla).
     """
     liqs = liquidaciones if liquidaciones is not None else liquidaciones_activas_reserva(reserva)
+    excepto = None
+    try:
+        if excepto_liquidacion_id is not None:
+            excepto = int(excepto_liquidacion_id)
+    except (TypeError, ValueError):
+        excepto = None
+    if excepto:
+        liqs = [liq for liq in liqs if getattr(liq, 'id', None) != excepto]
     corresponde = monto_propietario_corresponde_reserva(reserva)
     liquidado = monto_propietario_ya_liquidado_reserva(reserva, liqs)
     pendiente = (corresponde - liquidado).quantize(Decimal('0.01'))

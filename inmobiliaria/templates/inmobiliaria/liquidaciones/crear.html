@@ -1342,8 +1342,12 @@ document.addEventListener('DOMContentLoaded', function() {
             || (extraCarga.montoTotal && String(extraCarga.montoTotal).trim() !== '')
         );
         if (hayMontosGuardados) {
+            // No pisar el monto al propietario restaurado con la suma de ops (puede venir 0 al editar).
             recalcularInmobiliariaResto();
-            actualizarResumenLiquidacion();
+            actualizarResumenLiquidacion({ preservarMontoProp: true });
+            if (typeof actualizarResumenDivision === 'function') {
+                try { actualizarResumenDivision(); } catch (e) { /* noop */ }
+            }
         } else {
             calcularMontosSeleccionados();
         }
@@ -2256,8 +2260,12 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
             });
         });
-        // No pisar el casillero mientras el usuario lo está editando.
-        if (montoPropietario && document.activeElement !== montoPropietario) {
+        // No pisar el casillero mientras el usuario lo edita o ya lo fijó a mano (edición).
+        if (
+            montoPropietario
+            && document.activeElement !== montoPropietario
+            && !montosEditadosManualmente
+        ) {
             montoPropietario.value = suma > 0.009 ? fmtMontoCampoLiq(suma) : '';
         }
         recalcularInmobiliariaResto();
@@ -2367,6 +2375,7 @@ document.addEventListener('DOMContentLoaded', function() {
     function actualizarResumenLiquidacion(opts) {
         opts = opts || {};
         const preservarMontoProp = !!opts.preservarMontoProp
+            || !!montosEditadosManualmente
             || (montoPropietario && document.activeElement === montoPropietario);
         const pagosBody = document.getElementById('resumen-pagos-body');
         const pagosFoot = document.getElementById('resumen-pagos-foot');
@@ -2640,7 +2649,8 @@ document.addEventListener('DOMContentLoaded', function() {
         asegurarFormatoMontoPropietario();
         sincronizarPartesDesdeMontoProp();
         recalcularInmobiliariaResto();
-        actualizarResumenLiquidacion();
+        // Mantener lo tipeado: las ops pueden traer data-monto-propietario=0 al editar.
+        actualizarResumenLiquidacion({ preservarMontoProp: true });
         if (typeof actualizarResumenDivision === 'function') {
             try { actualizarResumenDivision(); } catch (e) { /* noop */ }
         }
