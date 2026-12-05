@@ -13129,7 +13129,6 @@ def alquileres_24_meses(request):
 
     return render(request, 'inmobiliaria/propiedades/alquileres_24_meses.html', context)
 
-@login_required
 def _desactivar_alquileres_invierno_vencidos():
     """Apaga invierno cuando pasó la fecha fin (así no siguen listados el año siguiente)."""
     hoy = timezone.localdate()
@@ -30509,7 +30508,6 @@ def reporte_asegurado_liquidaciones(request, disponibilidad_id=None):
     )
 
 
-@login_required
 def _concepto_egreso_es_pago_liquidacion_caja(concepto_raw) -> bool:
     """True si el texto/código de concepto es pago de liquidación al propietario."""
     from inmobiliaria.catalogo_conceptos_caja import CONCEPTO_PAGO_LIQUIDACION_ID
@@ -30736,10 +30734,15 @@ def _reparar_liquidaciones_cerradas_ya_pagadas(sucursal=None, *, limite=None):
     """
     from inmobiliaria.models.liquidacion import PagoLiquidacion
 
+    sid = None
     if sucursal is not None:
-        sid = getattr(sucursal, 'id', sucursal)
-    else:
-        sid = None
+        sid = getattr(sucursal, 'pk', None)
+        if sid is None:
+            sid = getattr(sucursal, 'id', None)
+        if sid is None and isinstance(sucursal, int):
+            sid = sucursal
+        elif sid is None and isinstance(sucursal, str) and sucursal.isdigit():
+            sid = int(sucursal)
 
     egresos_por_lid = _index_egresos_pago_liquidacion_por_id(sid)
     if limite:
@@ -30847,6 +30850,7 @@ def _reparar_liquidaciones_cerradas_ya_pagadas(sucursal=None, *, limite=None):
     return stats
 
 
+@login_required
 def lista_liquidaciones(request):
     """
     Vista para listar todas las liquidaciones de propietarios
@@ -30857,7 +30861,9 @@ def lista_liquidaciones(request):
 
     forzar_reparar = (request.GET.get('reparar_pagos_caja') or '').strip() == '1'
     try:
-        stats = _reparar_liquidaciones_cerradas_ya_pagadas(request.user.sucursal)
+        stats = _reparar_liquidaciones_cerradas_ya_pagadas(
+            getattr(request.user, 'sucursal_id', None) or getattr(request.user, 'sucursal', None)
+        )
         if forzar_reparar or (
             isinstance(stats, dict)
             and (stats.get('marcadas_pagada') or stats.get('marcadas_cerrada') or stats.get('vinculos'))
