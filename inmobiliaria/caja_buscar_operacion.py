@@ -244,17 +244,34 @@ def datos_operacion_liquidacion_caja(liquidacion) -> dict:
         if dep.get('mensaje'):
             deposito_extra['mensaje_deposito'] = dep['mensaje']
 
+    try:
+        saldo = float(liquidacion.saldo_pendiente_pago() or 0)
+    except Exception:
+        saldo = float(liquidacion.monto_a_pagar or 0)
+    estado = (liquidacion.estado or '').strip()
+    puede_pagar = estado in ('pendiente', 'cerrada') and saldo > 0.01
+    mensaje_pago = ''
+    if estado == 'pagada':
+        mensaje_pago = 'Esta liquidación ya está pagada; no se puede volver a sacar.'
+    elif estado == 'cancelada':
+        mensaje_pago = 'Esta liquidación está cancelada.'
+    elif saldo <= 0.01 and estado in ('pendiente', 'cerrada'):
+        mensaje_pago = 'No tiene saldo pendiente (ya fue pagada).'
+    mensaje = deposito_extra.get('mensaje_deposito', '') or mensaje_pago
+
     return {
         'tipo': 'liquidacion',
         'tipo_label': 'Liquidación a propietario',
         'id': int(liquidacion.id),
-        'estado': liquidacion.estado,
+        'estado': estado,
         'fecha_desde': liquidacion.fecha_desde.isoformat() if liquidacion.fecha_desde else '',
         'fecha_hasta': liquidacion.fecha_hasta.isoformat() if liquidacion.fecha_hasta else '',
         'cliente': prop_txt,
         'propietario': prop_txt,
         'cuenta_bancaria': (propietario.cuenta_bancaria or '').strip() if propietario else '',
-        'monto_a_pagar': float(liquidacion.monto_a_pagar or 0),
+        'monto_a_pagar': saldo if puede_pagar else float(liquidacion.monto_a_pagar or 0),
+        'saldo_pendiente': saldo,
+        'puede_pagar': puede_pagar,
         'monto_propietario': float(liquidacion.monto_propietario or 0),
         'monto_total_operacion': float(liquidacion.monto_total_operacion or 0),
         'deposito_garantia': deposito_extra.get('deposito_garantia', 0),
@@ -265,7 +282,7 @@ def datos_operacion_liquidacion_caja(liquidacion) -> dict:
         'puede_devolver': deposito_extra.get('puede_devolver', False),
         'operacion_vinculada_tipo': deposito_extra.get('operacion_vinculada_tipo', ''),
         'operacion_vinculada_id': deposito_extra.get('operacion_vinculada_id'),
-        'mensaje': deposito_extra.get('mensaje_deposito', ''),
+        'mensaje': mensaje,
         'propiedad': _propiedad_dict(prop),
     }
 
@@ -392,6 +409,9 @@ def _movimiento_desde_operacion(operacion: dict, concepto_dev: dict, concepto_li
         detalle = f'Pago liquidación #{oid} — {cliente}'
         if operacion.get('estado'):
             detalle += f' ({operacion["estado"]})'
+        monto_sug = operacion.get('saldo_pendiente')
+        if monto_sug is None:
+            monto_sug = operacion.get('monto_a_pagar') or 0
         return {
             'tipo': 'EG',
             'tipo_comprobante': 'LQ',
@@ -400,8 +420,9 @@ def _movimiento_desde_operacion(operacion: dict, concepto_dev: dict, concepto_li
             'fecha_hasta': operacion.get('fecha_hasta') or '',
             'detalles': detalle,
             'propiedad': operacion.get('propiedad'),
-            'monto_sugerido': operacion.get('monto_a_pagar') or 0,
+            'monto_sugerido': monto_sug,
             'imputacion': 'propietario',
+            'puede_pagar': operacion.get('puede_pagar', True),
             'concepto_devolucion': concepto_dev,
             'concepto_pago_liquidacion': concepto_liq or {'id': '1', 'nombre': 'Pago liquidacion'},
             **{k: operacion.get(k) for k in (

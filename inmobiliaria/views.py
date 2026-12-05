@@ -16917,6 +16917,7 @@ def nuevo_movimiento(request, numero_caja=None):
             with transaction.atomic():
                 # Bloqueo de caja: dos POST simultáneos no pueden pasar el control de duplicado a la vez.
                 Caja.objects.select_for_update().get(pk=caja.pk)
+                liquidacion_pago = None
 
                 if not movimiento_edicion:
                     if _movimiento_uid_ya_usado(request, movimiento_uid):
@@ -16997,6 +16998,32 @@ def nuevo_movimiento(request, numero_caja=None):
                             _ctx_nuevo_movimiento(),
                         )
 
+                # Pago de liquidación desde caja: bloquear si ya está pagada / sin saldo.
+                liquidacion_pago = None
+                if (
+                    not movimiento_edicion
+                    and tipo == TipoMovimientoCajaEnum.EGRESO
+                    and _es_post_pago_liquidacion_caja(
+                        request, concepto_row, concepto_valor, tipo_comprobante
+                    )
+                ):
+                    liquidacion_pago = _resolver_liquidacion_pago_desde_caja_post(
+                        request, request.user.sucursal, for_update=True
+                    )
+                    total_egreso_liq = (
+                        total_mov if total_mov > 0 else m_dol
+                    ).quantize(Decimal('0.01'))
+                    err_liq = _validar_liquidacion_para_egreso_caja(
+                        liquidacion_pago, total_egreso_liq
+                    )
+                    if err_liq:
+                        messages.error(request, err_liq)
+                        return render(
+                            request,
+                            'inmobiliaria/caja/nuevo_movimiento.html',
+                            _ctx_nuevo_movimiento(),
+                        )
+
                 movimiento.save()
                 from inmobiliaria.models.caja import _es_comprobante_placeholder
                 if _es_comprobante_placeholder(getattr(movimiento, 'numero_liquidacion', None)):
@@ -17006,6 +17033,12 @@ def nuevo_movimiento(request, numero_caja=None):
                 _guardar_cheques_movimiento(movimiento, cheques_detalle)
                 _guardar_cupones_tarjeta_movimiento(movimiento, cupones_detalle)
                 _guardar_transferencias_movimiento(movimiento, transferencias_detalle)
+                if liquidacion_pago is not None:
+                    _registrar_pago_liquidacion_desde_egreso(
+                        liquidacion_pago,
+                        movimiento,
+                        total_mov if total_mov > 0 else m_dol,
+                    )
                 if not movimiento_edicion:
                     _marcar_movimiento_uid_usado(request, movimiento_uid)
                 if movimiento.tipo == TipoMovimientoCajaEnum.INGRESO:
@@ -37081,6 +37114,102 @@ def _cerrar_liquidacion_para_pago(liquidacion):
     confirmar_comisiones_por_liquidacion(liquidacion)
 
 
+def _es_post_pago_liquidacion_caja(request, concepto_row, concepto_id, tipo_comprobante):
+    """True si el egreso de caja es un pago de liquidación al propietario."""
+    from inmobiliaria.catalogo_conceptos_caja import CONCEPTO_PAGO_LIQUIDACION_ID
+
+    if (request.POST.get('operacion_ref_tipo') or '').strip().lower() == 'liquidacion':
+        return True
+    if (tipo_comprobante or '').strip().upper() == 'LQ':
+        return True
+    cid = str(concepto_id or (concepto_row.id if concepto_row else '') or '').strip()
+    if cid == str(CONCEPTO_PAGO_LIQUIDACION_ID):
+        return True
+    nombre = ((concepto_row.nombre if concepto_row else '') or '').strip().lower()
+    nombre = nombre.replace('ó', 'o').replace('á', 'a')
+    return 'pago liquidacion' in nombre
+
+
+def _resolver_liquidacion_pago_desde_caja_post(request, sucursal, *, for_update=True):
+    """
+    Resuelve LiquidacionPropietario desde operacion_ref o numero 0000-00002087.
+    Con for_update=True (dentro de atomic) bloquea la fila para evitar doble pago.
+    """
+    import re
+
+    from inmobiliaria.models.liquidacion import LiquidacionPropietario
+
+    ref_tipo = (request.POST.get('operacion_ref_tipo') or '').strip().lower()
+    ref_id = (request.POST.get('operacion_ref_id') or '').strip()
+    liq_id = None
+    if ref_tipo == 'liquidacion' and ref_id.isdigit():
+        liq_id = int(ref_id)
+    else:
+        num = (request.POST.get('numero_liquidacion') or '').strip()
+        m = re.match(r'^0+-0*(\d+)$', num)
+        if m:
+            liq_id = int(m.group(1))
+        elif num.isdigit() and int(num) > 0:
+            liq_id = int(num)
+    if not liq_id:
+        return None
+    qs = LiquidacionPropietario.objects.filter(id=liq_id, sucursal=sucursal)
+    if for_update:
+        qs = qs.select_for_update()
+    return qs.first()
+
+
+def _validar_liquidacion_para_egreso_caja(liquidacion, total_egreso):
+    """
+    Valida que la liquidación se pueda pagar con este egreso.
+    Devuelve mensaje de error o None.
+    """
+    if liquidacion is None:
+        return 'No se encontró la liquidación a pagar.'
+    if liquidacion.estado in ('pagada', 'cancelada'):
+        return (
+            f'La liquidación #{liquidacion.id} ya está '
+            f'«{liquidacion.get_estado_display()}»; no se puede volver a pagar.'
+        )
+    if liquidacion.estado not in ('pendiente', 'cerrada'):
+        return (
+            f'La liquidación #{liquidacion.id} está en estado '
+            f'«{liquidacion.get_estado_display()}» y no se puede pagar desde caja.'
+        )
+    saldo = liquidacion.saldo_pendiente_pago()
+    if saldo <= Decimal('0.01'):
+        return f'La liquidación #{liquidacion.id} no tiene saldo pendiente (ya fue pagada).'
+    total_egreso = Decimal(str(total_egreso or 0)).quantize(Decimal('0.01'))
+    if total_egreso > saldo + Decimal('0.02'):
+        return (
+            f'El egreso (${total_egreso}) supera el saldo pendiente '
+            f'(${saldo}) de la liquidación #{liquidacion.id}.'
+        )
+    return None
+
+
+def _registrar_pago_liquidacion_desde_egreso(liquidacion, movimiento, monto):
+    """Vincula el egreso de caja a la liquidación (PagoLiquidacion + estado)."""
+    from inmobiliaria.models.liquidacion import PagoLiquidacion
+
+    monto = Decimal(str(monto or 0)).quantize(Decimal('0.01'))
+    if monto <= Decimal('0.01'):
+        return
+    PagoLiquidacion.objects.create(
+        liquidacion=liquidacion,
+        movimiento_caja=movimiento,
+        monto=monto,
+    )
+    liquidacion.movimiento_caja = movimiento
+    liquidacion.fecha_procesamiento = timezone.now()
+    if liquidacion.estado == 'pendiente':
+        _cerrar_liquidacion_para_pago(liquidacion)
+        liquidacion.refresh_from_db()
+    if liquidacion.saldo_pendiente_pago() <= Decimal('0.01'):
+        liquidacion.estado = 'pagada'
+    liquidacion.save()
+
+
 def _pagar_liquidaciones_en_caja(request, liquidaciones):
     """
     Paga una o más liquidaciones con un solo egreso de caja.
@@ -37089,9 +37218,21 @@ def _pagar_liquidaciones_en_caja(request, liquidaciones):
     Las pendientes se cierran antes de pagar.
     Devuelve el MovimientoCaja creado. Lanza ValueError con mensaje de usuario.
     """
-    liquidaciones = list(liquidaciones)
-    if not liquidaciones:
+    from inmobiliaria.models.liquidacion import LiquidacionPropietario
+
+    ids = [liq.id for liq in liquidaciones]
+    if not ids:
         raise ValueError('No hay liquidaciones para pagar.')
+
+    # Releer con lock: evita doble POST concurrente desde el detalle.
+    liquidaciones = list(
+        LiquidacionPropietario.objects.select_for_update()
+        .filter(id__in=ids, sucursal=request.user.sucursal)
+        .select_related('propietario', 'propiedad')
+        .order_by('id')
+    )
+    if len(liquidaciones) != len(set(ids)):
+        raise ValueError('Alguna liquidación no existe o no pertenece a tu sucursal.')
 
     caja = Caja.objects.filter(
         sucursal=request.user.sucursal,
@@ -37311,11 +37452,19 @@ def procesar_liquidacion(request, liquidacion_id):
     Vista para procesar una liquidación (descontar de caja)
     """
     liquidacion = get_object_or_404(
-        LiquidacionPropietario,
+        LiquidacionPropietario.objects.select_for_update(),
         id=liquidacion_id,
         sucursal=request.user.sucursal,
-        estado='cerrada'
     )
+    if liquidacion.estado not in ('pendiente', 'cerrada'):
+        messages.error(
+            request,
+            f'Esta liquidación está «{liquidacion.get_estado_display()}» y ya no se puede pagar.',
+        )
+        return redirect('inmobiliaria:detalle_liquidacion', liquidacion_id=liquidacion_id)
+    if liquidacion.saldo_pendiente_pago() <= Decimal('0.01'):
+        messages.error(request, 'Esta liquidación no tiene saldo pendiente.')
+        return redirect('inmobiliaria:detalle_liquidacion', liquidacion_id=liquidacion_id)
 
     try:
         mov, total, es_usd, es_parcial = _pagar_liquidaciones_en_caja(request, [liquidacion])

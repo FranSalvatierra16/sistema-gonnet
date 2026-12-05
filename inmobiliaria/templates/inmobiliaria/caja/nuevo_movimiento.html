@@ -2695,11 +2695,15 @@ $(document).ready(function() {
             op.propiedad ? (op.propiedad.direccion || ('Ficha ' + op.propiedad.id)) : '—'
         );
 
-        if (refTipo === 'liquidacion' && op.monto_a_pagar != null) {
+        if (refTipo === 'liquidacion' && (op.monto_a_pagar != null || op.saldo_pendiente != null)) {
             $('#bloque_info_liquidacion').removeClass('d-none');
-            $('#info_monto_liquidacion').text('$' + fmtMontoLocal(op.monto_a_pagar || 0));
+            var montoLiq = (op.saldo_pendiente != null) ? op.saldo_pendiente : (op.monto_a_pagar || 0);
+            $('#info_monto_liquidacion').text('$' + fmtMontoLocal(montoLiq));
             $('#info_liquidacion_estado').text(op.estado || '');
-            setMontoReferenciaLiquidacion(op.monto_a_pagar);
+            setMontoReferenciaLiquidacion(montoLiq);
+            if (op.puede_pagar === false) {
+                alert(op.mensaje || ('La liquidación #' + op.id + ' ya no se puede pagar.'));
+            }
         } else {
             $('#bloque_info_liquidacion').addClass('d-none');
             setMontoReferenciaLiquidacion(0);
