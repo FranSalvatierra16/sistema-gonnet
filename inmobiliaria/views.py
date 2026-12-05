@@ -35334,13 +35334,81 @@ def _periodo_liquidado_display(liquidacion):
     return getattr(liquidacion, 'fecha_desde', None), getattr(liquidacion, 'fecha_hasta', None)
 
 
+def _textos_mes_desde_gastos_liquidacion(liquidacion):
+    """Textos de gastos (recibo) donde figura «SALDO OCTUBRE DE 2026»."""
+    textos = []
+    try:
+        for g in liquidacion.gastos.all():
+            for attr in ('descripcion', 'observaciones', 'concepto'):
+                t = (getattr(g, attr, None) or '').strip()
+                if t:
+                    textos.append(t)
+    except Exception:
+        pass
+    return textos
+
+
+def _meses_anios_desde_textos(textos):
+    from inmobiliaria.cuotas_imputacion import mes_anio_desde_texto
+
+    out = []
+    seen = set()
+    for txt in textos or []:
+        mes_n, anio_n = mes_anio_desde_texto(txt)
+        if not mes_n or not anio_n:
+            continue
+        key = (int(mes_n), int(anio_n))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(key)
+    return out
+
+
+def _meses_anios_declarados_liquidacion(liquidacion):
+    """
+    Meses explícitos en la liquidación.
+    Prioridad: gastos del recibo («SALDO OCTUBRE»), luego etiqueta guardada.
+    """
+    out = _meses_anios_desde_textos(_textos_mes_desde_gastos_liquidacion(liquidacion))
+    if out:
+        return out
+    textos_op = []
+    for op in getattr(liquidacion, 'operaciones_incluidas', None) or []:
+        if not isinstance(op, dict):
+            continue
+        for key in ('etiqueta_libro', 'label', 'descripcion', 'concepto_pago'):
+            t = (op.get(key) or '').strip()
+            if t:
+                textos_op.append(t)
+    return _meses_anios_desde_textos(textos_op)
+
+
+def _fecha_periodo_desde_mes_declarado(liquidacion):
+    """Primer día del mes declarado en conceptos (prioridad sobre ocupación)."""
+    meses = _meses_anios_declarados_liquidacion(liquidacion)
+    if not meses:
+        return None
+    mes_n, anio_n = meses[0]
+    try:
+        return date(anio_n, mes_n, 1)
+    except ValueError:
+        return None
+
+
 def fecha_periodo_libro_liquidacion(liquidacion):
     """
     Fecha que define el mes de la liquidación en el libro / reporte de deptos.
-    Si el pago al propietario está dividido, usa el desde de esa parte
-    (seña ahora, saldo en enero, resto en febrero). Si no, el inicio del
-    período de locación de las cuotas, no el vencimiento.
+
+    Prioridad:
+    1. Mes declarado en gastos/recibo («SALDO OCTUBRE…»)
+    2. Parte de pago dividida
+    3. Vencimiento de la cuota liquidada
+    4. fecha_desde guardada
     """
+    declarado = _fecha_periodo_desde_mes_declarado(liquidacion)
+    if declarado:
+        return declarado
     try:
         from inmobiliaria.liquidacion_operacion import fecha_desde_parte_creada_liquidacion
 
@@ -35352,6 +35420,11 @@ def fecha_periodo_libro_liquidacion(liquidacion):
     try:
         cuotas = _cuotas_resueltas_liquidacion(liquidacion)
         if cuotas:
+            # Preferir vencimiento (coincide con el mes del recibo), no ocupación.
+            fvs = [c.fecha_vencimiento for c in cuotas if getattr(c, 'fecha_vencimiento', None)]
+            if fvs:
+                fv = min(fvs)
+                return date(fv.year, fv.month, 1)
             d, _ = _periodo_fechas_desde_cuotas(cuotas)
             if d:
                 return d

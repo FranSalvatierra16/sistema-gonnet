@@ -416,7 +416,24 @@ def _descripcion_liquidacion_oficina_libro(liq):
     ref = re.sub(r'(?i)^contrato\s*#?\s*(\d+)$', r'Contrato #\1', ref)
     ref = re.sub(r'(?i)^reserva\s*#?\s*(\d+)$', r'Operación \1', ref)
 
-    # Preferir etiquetas guardadas al liquidar (editables en el formulario).
+    # 1) Mes del recibo/gastos («SALDO OCTUBRE DE 2026») — lo que ve el usuario en la liq.
+    try:
+        from inmobiliaria.views import _meses_anios_declarados_liquidacion
+
+        declarados = _meses_anios_declarados_liquidacion(liq) or []
+        if declarados:
+            partes = []
+            for mes_n, anio_n in declarados:
+                try:
+                    partes.append(f'{_MESES_LIBRO_ES[mes_n]} de {anio_n}')
+                except (IndexError, TypeError):
+                    continue
+            if partes:
+                return f'{ref} — Alquiler a pagar // {"; ".join(partes)}'
+    except Exception:
+        pass
+
+    # 2) Etiqueta guardada al liquidar (editable en el formulario).
     detalles = []
     for op in (getattr(liq, 'operaciones_incluidas', None) or []):
         if not isinstance(op, dict):
@@ -424,24 +441,21 @@ def _descripcion_liquidacion_oficina_libro(liq):
         tipo = (op.get('tipo') or '').strip().lower()
         if tipo in ('division',):
             continue
-        # Honorarios/comisiones de inmobiliaria no son «lo del depto»
         if tipo == 'contrato_operacion_principal' or op.get('es_operacion_principal_honorarios'):
             continue
         d = (
             op.get('etiqueta_libro')
             or op.get('label')
-            or op.get('descripcion')
-            or op.get('concepto_pago')
             or ''
         ).strip()
+        # Solo etiquetas de libro; no la descripción larga «Cuota 7/12 — …».
+        if not d:
+            raw = (op.get('descripcion') or '').strip()
+            if raw and 'alquiler a pagar' in raw.lower():
+                d = raw
         if d:
-            # Acortar prefijo repetido "Contrato #N — "
             d = re.sub(r'(?i)^contrato\s*#?\s*\d+\s*[—\-–]\s*', '', d).strip() or d
-            # Ignorar descripción larga de cuota («Cuota 7/12 — …») si no es etiqueta de libro.
-            if (
-                re.match(r'(?i)^cuota\s+\d+', d)
-                and 'alquiler a pagar' not in d.lower()
-            ):
+            if re.match(r'(?i)^cuota\s+\d+', d) and 'alquiler a pagar' not in d.lower():
                 d = ''
             if d and d not in detalles:
                 detalles.append(d)
@@ -451,7 +465,7 @@ def _descripcion_liquidacion_oficina_libro(liq):
     if detalles:
         return f'{ref} — ' + '; '.join(detalles)
 
-    # Fallback: mes del vencimiento de las cuotas (no el período guardado viejo).
+    # 3) Vencimiento de las cuotas incluidas.
     try:
         from inmobiliaria.views import (
             _cuotas_resueltas_liquidacion,
@@ -465,7 +479,6 @@ def _descripcion_liquidacion_oficina_libro(liq):
             if et and et not in periodos:
                 periodos.append(et)
         if periodos:
-            # Ya vienen como «Alquiler a pagar // mes»
             if len(periodos) == 1:
                 return f'{ref} — {periodos[0]}'
             meses = []
