@@ -60,6 +60,28 @@
                 </td>
             </tr>
             <tr>
+                <th class="text-muted align-top pt-2">Nombre en GASTOS</th>
+                <td>
+                    <div class="input-group input-group-sm">
+                        <input type="text"
+                               id="libro-liq-etiqueta-input"
+                               class="form-control"
+                               maxlength="220"
+                               value="{{ etiqueta_libro_edit|default:'' }}"
+                               placeholder="Ej. Alquiler a pagar // octubre de 2026">
+                        <button type="button"
+                                class="btn btn-outline-primary"
+                                id="libro-liq-etiqueta-guardar"
+                                data-url="{{ url_guardar_etiqueta_libro }}"
+                                data-liq-id="{{ liquidacion.id }}">
+                            Guardar
+                        </button>
+                    </div>
+                    <div class="form-text small">Así figura la fila en el libro. Hoy: <span id="libro-liq-desc-actual" class="text-dark">{{ descripcion_libro }}</span></div>
+                    <div id="libro-liq-etiqueta-msg" class="small mt-1 d-none"></div>
+                </td>
+            </tr>
+            <tr>
                 <th class="text-muted">Moneda</th>
                 <td>{% if liquidacion.moneda == 'USD' %}USD{% else %}ARS{% endif %}</td>
             </tr>

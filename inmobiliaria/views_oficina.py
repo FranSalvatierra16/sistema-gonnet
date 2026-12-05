@@ -399,8 +399,10 @@ def _periodo_liquidacion_libro(liq):
         return ''
 
 
-def _descripcion_liquidacion_oficina_libro(liq):
-    """Texto de fila: Contrato/Operación + conceptos de alquiler de la liquidación."""
+_TIPO_META_ETIQUETA_LIBRO = 'meta_etiqueta_libro'
+
+
+def _ref_operacion_liquidacion_libro(liq):
     from inmobiliaria.liquidacion_operacion import info_operacion_liquidacion
 
     info = info_operacion_liquidacion(liq)
@@ -412,9 +414,52 @@ def _descripcion_liquidacion_oficina_libro(liq):
             ref = f'Operación {liq.reserva_id}'
         else:
             ref = f'Liquidación #{liq.id}'
-    # Mantener "Contrato #N" / "Operación N"
     ref = re.sub(r'(?i)^contrato\s*#?\s*(\d+)$', r'Contrato #\1', ref)
     ref = re.sub(r'(?i)^reserva\s*#?\s*(\d+)$', r'Operación \1', ref)
+    return ref
+
+
+def _etiqueta_libro_manual_liquidacion(liq):
+    """Etiqueta editada a mano desde el modal de GASTOS (si existe)."""
+    for op in getattr(liq, 'operaciones_incluidas', None) or []:
+        if not isinstance(op, dict):
+            continue
+        if (op.get('tipo') or '').strip().lower() != _TIPO_META_ETIQUETA_LIBRO:
+            continue
+        return (op.get('etiqueta') or op.get('label') or '').strip()
+    return ''
+
+
+def _guardar_etiqueta_libro_liquidacion(liq, etiqueta):
+    """Persiste la etiqueta editable del libro en operaciones_incluidas."""
+    et = (etiqueta or '').strip()[:220]
+    ops = [
+        o for o in (liq.operaciones_incluidas or [])
+        if isinstance(o, dict)
+        and (o.get('tipo') or '').strip().lower() != _TIPO_META_ETIQUETA_LIBRO
+    ]
+    if et:
+        ops.insert(0, {'tipo': _TIPO_META_ETIQUETA_LIBRO, 'etiqueta': et})
+        for o in ops:
+            t = (o.get('tipo') or '').strip().lower()
+            if t in ('contrato_cuota', 'contrato', 'reserva'):
+                o['etiqueta_libro'] = et
+                o['label'] = et
+    liq.operaciones_incluidas = ops
+    liq.save(update_fields=['operaciones_incluidas'])
+    return et
+
+
+def _descripcion_liquidacion_oficina_libro(liq):
+    """Texto de fila: Contrato/Operación + conceptos de alquiler de la liquidación."""
+    ref = _ref_operacion_liquidacion_libro(liq)
+
+    # 0) Nombre editado a mano desde el modal.
+    manual = _etiqueta_libro_manual_liquidacion(liq)
+    if manual:
+        if re.match(r'(?i)^(contrato|operación|operacion|liquidaci)', manual):
+            return manual
+        return f'{ref} — {manual}'
 
     # 1) Mes del recibo/gastos («SALDO OCTUBRE DE 2026») — lo que ve el usuario en la liq.
     try:
@@ -439,7 +484,7 @@ def _descripcion_liquidacion_oficina_libro(liq):
         if not isinstance(op, dict):
             continue
         tipo = (op.get('tipo') or '').strip().lower()
-        if tipo in ('division',):
+        if tipo in ('division', _TIPO_META_ETIQUETA_LIBRO):
             continue
         if tipo == 'contrato_operacion_principal' or op.get('es_operacion_principal_honorarios'):
             continue
@@ -3035,10 +3080,27 @@ def oficina_propiedad_libro_liquidacion_modal(request, propiedad_id, liquidacion
     for g in gastos_list:
         g.detalle_visible = _observaciones_visibles_gasto(g)
 
+    desc_libro = _descripcion_liquidacion_oficina_libro(liquidacion)
+    ref = _ref_operacion_liquidacion_libro(liquidacion)
+    etiqueta_edit = _etiqueta_libro_manual_liquidacion(liquidacion)
+    if not etiqueta_edit:
+        # Prefill: parte después de «Contrato #N — » o la descripción completa.
+        pref = f'{ref} — '
+        if desc_libro.startswith(pref):
+            etiqueta_edit = desc_libro[len(pref):]
+        else:
+            etiqueta_edit = desc_libro
+
     ctx = {
         'liquidacion': liquidacion,
         'info_operacion_liquidacion': info_operacion_liquidacion(liquidacion),
         'gastos': gastos_list,
+        'descripcion_libro': desc_libro,
+        'etiqueta_libro_edit': etiqueta_edit,
+        'url_guardar_etiqueta_libro': reverse(
+            'inmobiliaria:oficina_propiedad_libro_liquidacion_etiqueta',
+            args=[propiedad_id, liquidacion_id],
+        ),
         **_context_liquidacion_cobranzas(liquidacion, request),
     }
     return render(
@@ -3046,6 +3108,41 @@ def oficina_propiedad_libro_liquidacion_modal(request, propiedad_id, liquidacion
         'inmobiliaria/oficina/_libro_liquidacion_modal.html',
         ctx,
     )
+
+
+@login_required
+@require_POST
+def oficina_propiedad_libro_liquidacion_etiqueta(request, propiedad_id, liquidacion_id):
+    """Guarda el nombre/etiqueta de la liquidación en el libro de GASTOS."""
+    if not _puede_oficina(request.user):
+        return JsonResponse({'ok': False, 'error': 'Sin permiso.'}, status=403)
+
+    from inmobiliaria.models import Propiedad
+
+    sucursal, en_cartera = _propiedad_en_cartera_oficina(request.user, propiedad_id)
+    if not en_cartera:
+        return JsonResponse({'ok': False, 'error': 'Sin permiso sobre esa propiedad.'}, status=403)
+
+    get_object_or_404(Propiedad, pk=propiedad_id, sucursal=sucursal)
+    liquidacion = get_object_or_404(
+        LiquidacionPropietario,
+        pk=liquidacion_id,
+        propiedad_id=propiedad_id,
+        sucursal=sucursal,
+    )
+    etiqueta = (request.POST.get('etiqueta') or '').strip()
+    if not etiqueta:
+        return JsonResponse({'ok': False, 'error': 'Escribí un nombre para la liquidación.'}, status=400)
+
+    _guardar_etiqueta_libro_liquidacion(liquidacion, etiqueta)
+    liquidacion.refresh_from_db()
+    desc = _descripcion_liquidacion_oficina_libro(liquidacion)
+    return JsonResponse({
+        'ok': True,
+        'etiqueta': etiqueta,
+        'descripcion': desc,
+        'liquidacion_id': liquidacion.id,
+    })
 
 
 @login_required

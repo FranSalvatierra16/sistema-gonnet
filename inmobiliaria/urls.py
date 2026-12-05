@@ -453,6 +453,11 @@ urlpatterns = [
         views_oficina.oficina_propiedad_libro_liquidacion_modal,
         name='oficina_propiedad_libro_liquidacion_modal',
     ),
+    path(
+        'oficina/propiedades/<str:propiedad_id>/libro/liquidacion/<int:liquidacion_id>/etiqueta/',
+        views_oficina.oficina_propiedad_libro_liquidacion_etiqueta,
+        name='oficina_propiedad_libro_liquidacion_etiqueta',
+    ),
     path('caja/obtener-actual/', views.obtener_caja_actual, name='obtener_caja_actual'),
     
     # ============================

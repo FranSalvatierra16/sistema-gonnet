@@ -1298,6 +1298,86 @@
           });
     });
 
+    document.addEventListener('click', function(e) {
+        var btnEt = e.target.closest('#libro-liq-etiqueta-guardar');
+        if (!btnEt) return;
+        e.preventDefault();
+        var urlEt = btnEt.getAttribute('data-url');
+        var liqIdEt = btnEt.getAttribute('data-liq-id');
+        var inpEt = document.getElementById('libro-liq-etiqueta-input');
+        var msgEt = document.getElementById('libro-liq-etiqueta-msg');
+        var descEt = document.getElementById('libro-liq-desc-actual');
+        if (!urlEt || !inpEt) return;
+        var etiqueta = (inpEt.value || '').trim();
+        if (!etiqueta) {
+            if (msgEt) {
+                msgEt.textContent = 'Escribí un nombre.';
+                msgEt.className = 'small mt-1 text-danger';
+            }
+            inpEt.focus();
+            return;
+        }
+        btnEt.disabled = true;
+        if (msgEt) {
+            msgEt.textContent = 'Guardando…';
+            msgEt.className = 'small mt-1 text-muted';
+        }
+        var bodyEt = new URLSearchParams();
+        bodyEt.set('etiqueta', etiqueta);
+        postForm(urlEt, bodyEt)
+          .then(function(res) {
+            if (!res.okHttp || !res.d || !res.d.ok) {
+                if (msgEt) {
+                    msgEt.textContent = (res.d && res.d.error) || 'No se pudo guardar.';
+                    msgEt.className = 'small mt-1 text-danger';
+                }
+                return;
+            }
+            if (descEt && res.d.descripcion) descEt.textContent = res.d.descripcion;
+            if (msgEt) {
+                msgEt.textContent = 'Guardado. Actualizando libro…';
+                msgEt.className = 'small mt-1 text-success';
+            }
+            // Actualizar la fila visible sin perder el modal cerrado limpio.
+            var fila = document.querySelector('tr[data-liquidacion-id="' + liqIdEt + '"]');
+            if (fila && res.d.descripcion) {
+                var celda = fila.querySelector('.celda-descripcion-libro, td.desc-libro, td:nth-child(2)');
+                if (celda) {
+                    // Conservar botones/acciones si están en la misma celda.
+                    var txtNode = celda.querySelector('.texto-descripcion-libro');
+                    if (txtNode) {
+                        txtNode.textContent = res.d.descripcion;
+                    } else {
+                        // Reemplazar solo nodos de texto sueltos al inicio.
+                        var replaced = false;
+                        for (var i = 0; i < celda.childNodes.length; i++) {
+                            var n = celda.childNodes[i];
+                            if (n.nodeType === 3 && (n.textContent || '').trim()) {
+                                n.textContent = res.d.descripcion + ' ';
+                                replaced = true;
+                                break;
+                            }
+                        }
+                        if (!replaced) {
+                            var span = document.createElement('span');
+                            span.className = 'texto-descripcion-libro';
+                            span.textContent = res.d.descripcion;
+                            celda.insertBefore(span, celda.firstChild);
+                        }
+                    }
+                }
+            }
+            window.setTimeout(function() { window.location.reload(); }, 600);
+          })
+          .catch(function() {
+            if (msgEt) {
+                msgEt.textContent = 'Error de red.';
+                msgEt.className = 'small mt-1 text-danger';
+            }
+          })
+          .finally(function() { btnEt.disabled = false; });
+    });
+
     function guardarFila(tr) {
         if (!tr) return;
         var mid = tr.getAttribute('data-movimiento-id');
