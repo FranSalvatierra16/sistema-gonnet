@@ -41,6 +41,9 @@
             <button type="button" class="btn btn-outline-dark" onclick="window.print()">
                 <i class="fas fa-print me-2"></i>Imprimir listado
             </button>
+            <a href="{% url 'inmobiliaria:liquidaciones_pagadas' %}" class="btn btn-outline-success">
+                <i class="fas fa-check-circle me-2"></i>Pagadas
+            </a>
             <a href="{% url 'inmobiliaria:lista_liquidaciones' %}" class="btn btn-outline-secondary">
                 <i class="fas fa-arrow-left me-2"></i>Liquidaciones a propietarios
             </a>

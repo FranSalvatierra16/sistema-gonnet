@@ -11,6 +11,7 @@ from . import views_honorarios
 from . import views_administracion
 from . import views_oficina
 from . import views_liquidaciones_pendientes
+from . import views_liquidaciones_pagadas
 from . import views_recibos
 from . import views_ventas
 from . import views_tasaciones
@@ -645,6 +646,11 @@ urlpatterns = [
         'liquidaciones/pendientes/',
         views_liquidaciones_pendientes.liquidaciones_pendientes,
         name='liquidaciones_pendientes',
+    ),
+    path(
+        'liquidaciones/pagadas/',
+        views_liquidaciones_pagadas.liquidaciones_pagadas,
+        name='liquidaciones_pagadas',
     ),
     path(
         'liquidaciones/propietario/<int:propietario_id>/propiedades/',
