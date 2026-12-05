@@ -124,8 +124,14 @@ def liquidaciones_pendientes(request):
     Orden: alfabético por propietario.
     """
     from inmobiliaria.liquidacion_operacion import enriquecer_info_operacion_liquidaciones
+    from inmobiliaria.views import _reparar_liquidaciones_cerradas_ya_pagadas
 
     sucursal = request.user.sucursal
+    # Las ya cobradas por caja pasan a pagada y se vinculan (no deben quedar cerradas).
+    try:
+        _reparar_liquidaciones_cerradas_ya_pagadas(sucursal)
+    except Exception:
+        pass
     desde, hasta = _rango_request(request)
     q = (request.GET.get('q') or '').strip()
     tipo_filtro = (request.GET.get('tipo') or '').strip()

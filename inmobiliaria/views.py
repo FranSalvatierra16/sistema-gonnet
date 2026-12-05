@@ -30510,53 +30510,138 @@ def reporte_asegurado_liquidaciones(request, disponibilidad_id=None):
 
 
 @login_required
-def _reparar_liquidaciones_cerradas_ya_pagadas(sucursal):
+def _index_egresos_pago_liquidacion_por_id(sucursal_id=None):
     """
-    Pasa a «pagada» las cerradas ya cobradas por caja:
-    - con PagoLiquidacion suficiente, o
-    - con egreso vinculado / buscado por número-concepto.
+    Índice lid → MovimientoCaja de egresos de pago de liquidación aún no
+    asignados a otra liquidación. Parsea numero_liquidacion y concepto.
+    """
+    import re
+
+    from inmobiliaria.models.caja import MovimientoCaja, TipoMovimientoCajaEnum
+    from inmobiliaria.models.liquidacion import PagoLiquidacion
+
+    usados = set(
+        PagoLiquidacion.objects.filter(movimiento_caja_id__isnull=False)
+        .values_list('movimiento_caja_id', flat=True)
+    )
+    usados |= set(
+        LiquidacionPropietario.objects.filter(movimiento_caja_id__isnull=False)
+        .values_list('movimiento_caja_id', flat=True)
+    )
+
+    qs = MovimientoCaja.objects.filter(tipo=TipoMovimientoCajaEnum.EGRESO).filter(
+        Q(tipo_comprobante__iexact='LQ')
+        | Q(concepto__icontains='Liquidación Propietario')
+        | Q(concepto__icontains='Liquidacion Propietario')
+        | Q(concepto__icontains='Pago Liquidacion')
+        | Q(concepto__icontains='Pago Liquidación')
+        | Q(concepto__icontains='liquidación #')
+        | Q(concepto__icontains='liquidacion #')
+        | Q(numero_liquidacion__regex=r'^0+-0*\d+$')
+    )
+    if sucursal_id:
+        qs = qs.filter(sucursal_id=sucursal_id)
+    if usados:
+        qs = qs.exclude(id__in=usados)
+
+    index = {}
+    re_num = re.compile(r'^0+-0*(\d+)$')
+    re_ids = re.compile(
+        r'(?:liquidaci[oó]n\s*#?\s*|lote\s*#?|#\s*)(\d+)',
+        re.IGNORECASE,
+    )
+    for mov in qs.order_by('fecha', 'id').iterator(chunk_size=500):
+        lids = set()
+        num = (getattr(mov, 'numero_liquidacion', None) or '').strip()
+        m = re_num.match(num)
+        if m:
+            lids.add(int(m.group(1)))
+        elif num.isdigit() and int(num) > 0:
+            # Solo si parece id de liquidación (LQ), no un recibo genérico largo.
+            if (getattr(mov, 'tipo_comprobante', '') or '').upper() == 'LQ':
+                lids.add(int(num))
+        concepto = getattr(mov, 'concepto', None) or ''
+        for mm in re_ids.finditer(concepto):
+            lids.add(int(mm.group(1)))
+        for lid in lids:
+            # El más reciente pisa al anterior.
+            index[lid] = mov
+    return index
+
+
+def _reparar_liquidaciones_cerradas_ya_pagadas(sucursal=None, *, limite=None):
+    """
+    Pasa a «pagada» y vincula egreso/PagoLiquidacion en TODAS las cerradas
+    que ya se cobraron por caja.
+
+    - pagos suficientes
+    - movimiento_caja ya apuntado
+    - egreso huérfano indexado por número/concepto
     """
     from django.db.models import F, Sum, Value
     from django.db.models.functions import Coalesce
     from django.db.models import DecimalField
+    from inmobiliaria.models.liquidacion import PagoLiquidacion
+
+    base = LiquidacionPropietario.objects.filter(estado='cerrada')
+    if sucursal is not None:
+        sid = getattr(sucursal, 'id', sucursal)
+        base = base.filter(sucursal_id=sid)
+    else:
+        sid = None
 
     zero = Value(Decimal('0'), output_field=DecimalField(max_digits=14, decimal_places=2))
     tol = Value(Decimal('0.02'), output_field=DecimalField(max_digits=14, decimal_places=2))
-    qs = (
-        LiquidacionPropietario.objects.filter(sucursal=sucursal, estado='cerrada')
-        .annotate(
+    qs_pagos = (
+        base.annotate(
             pagado=Coalesce(Sum('pagos__monto'), zero),
             monto=Coalesce(F('monto_a_pagar'), zero),
         )
         .filter(pagado__gt=0)
         .filter(pagado__gte=F('monto') - tol)
     )
-    n = qs.update(estado='pagada')
+    n = qs_pagos.update(estado='pagada')
 
-    # Con egreso ya apuntado en la liquidación (aunque el monto no cierre exacto).
-    con_mov_ids = list(
-        LiquidacionPropietario.objects.filter(
-            sucursal=sucursal,
-            estado='cerrada',
-            movimiento_caja_id__isnull=False,
-        ).order_by('-id')[:300].values_list('id', flat=True)
-    )
-    # Sin vínculo: buscar egreso huérfano (incluye las recientes).
-    sin_mov_ids = list(
-        LiquidacionPropietario.objects.filter(
-            sucursal=sucursal,
-            estado='cerrada',
-            movimiento_caja_id__isnull=True,
-        ).order_by('-id')[:300].values_list('id', flat=True)
-    )
-    ids = list(dict.fromkeys(list(con_mov_ids) + list(sin_mov_ids)))
-    for lid in ids:
+    # Índice global de egresos huérfanos → id liquidación.
+    egreso_por_lid = _index_egresos_pago_liquidacion_por_id(sid)
+
+    # Todas las cerradas restantes (con o sin movimiento).
+    restantes = base.filter(estado='cerrada').select_related(
+        'movimiento_caja', 'propietario', 'propiedad'
+    ).order_by('-id')
+    if limite:
+        restantes = restantes[: int(limite)]
+
+    for liq in restantes.iterator(chunk_size=200):
         try:
-            liq = LiquidacionPropietario.objects.filter(id=lid, estado='cerrada').first()
-            if liq and _asegurar_liquidacion_pagada_si_corresponde(liq):
+            # Prefijar egreso del índice si aún no tiene vínculo.
+            if not liq.movimiento_caja_id and liq.id in egreso_por_lid:
+                mov = egreso_por_lid[liq.id]
+                monto = Decimal(str(liq.monto_a_pagar or 0)).quantize(Decimal('0.01'))
+                total_mov = _monto_total_egreso_caja(mov)
+                monto_pago = total_mov if total_mov > Decimal('0.01') else (
+                    monto if monto > Decimal('0.01') else Decimal('0.01')
+                )
+                if not PagoLiquidacion.objects.filter(
+                    liquidacion_id=liq.id, movimiento_caja_id=mov.id
+                ).exists():
+                    PagoLiquidacion.objects.create(
+                        liquidacion=liq,
+                        movimiento_caja=mov,
+                        monto=min(monto_pago, monto) if monto > 0 else monto_pago,
+                    )
+                LiquidacionPropietario.objects.filter(pk=liq.pk).update(
+                    movimiento_caja_id=mov.id,
+                )
+                liq.movimiento_caja_id = mov.id
+                liq.movimiento_caja = mov  # evitar cache viejo de select_related
+                # Liberar el egreso del índice para no reutilizarlo.
+                egreso_por_lid.pop(liq.id, None)
+
+            if _asegurar_liquidacion_pagada_si_corresponde(liq):
                 n += 1
         except Exception:
-            logger.exception('No se pudo vincular pago caja a liquidación #%s', lid)
+            logger.exception('No se pudo vincular pago caja a liquidación #%s', liq.id)
     return n
 
 
@@ -37392,10 +37477,14 @@ def _registrar_pago_liquidacion_desde_egreso(liquidacion, movimiento, monto):
     )
     liquidacion.movimiento_caja = movimiento
     liquidacion.fecha_procesamiento = timezone.now()
-    # Pago completo (misma tolerancia que la validación) → pagada.
-    if monto + Decimal('0.02') >= saldo_antes:
-        liquidacion.estado = 'pagada'
-    elif liquidacion.saldo_pendiente_pago() <= Decimal('0.01'):
+    # Pago por caja: si cubre el saldo (o casi), queda pagada.
+    # Si el monto_a_pagar se recalculó mal, igual marcar pagada cuando
+    # el egreso es el pago formal de la liquidación.
+    if (
+        monto + Decimal('0.02') >= saldo_antes
+        or liquidacion.saldo_pendiente_pago() <= Decimal('0.01')
+        or monto + Decimal('0.02') >= Decimal(str(liquidacion.monto_a_pagar or 0))
+    ):
         liquidacion.estado = 'pagada'
     liquidacion.save(update_fields=['movimiento_caja', 'fecha_procesamiento', 'estado'])
 
