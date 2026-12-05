@@ -35212,8 +35212,11 @@ def _periodo_mes_anio_liquidacion(fecha):
 
 def _periodo_ocupacion_cuota_mensual(cuota):
     """
-    Mes de locación que cubre la cuota (no el día de vencimiento).
-    Cuota N de un contrato que empieza el 1/3 → mes N (ej. cuota 7 = 1/9 al 30/9).
+    Mes de locación que cubre la cuota.
+
+    Usa mes/año de ``fecha_vencimiento`` (mismo criterio que «SALDO OCTUBRE» /
+    «A CTA…» en recibos). El día de inicio es el aniversario del contrato.
+    Fallback: ``fecha_inicio + (numero_cuota - 1)`` si no hay vencimiento.
     """
     from calendar import monthrange
 
@@ -35222,14 +35225,20 @@ def _periodo_ocupacion_cuota_mensual(cuota):
     fi = getattr(contrato, 'fecha_inicio', None) if contrato else None
     n = int(getattr(cuota, 'numero_cuota', 0) or 0)
     inicio = None
-    if fi and n >= 1:
-        ref = fi + relativedelta(months=n - 1)
+
+    def _inicio_en(anio, mes, dia_ref):
+        dia = int(dia_ref or 1)
         try:
-            inicio = date(ref.year, ref.month, fi.day)
+            return date(anio, mes, dia)
         except ValueError:
-            inicio = date(ref.year, ref.month, monthrange(ref.year, ref.month)[1])
-    elif fv:
-        inicio = fv.replace(day=1)
+            return date(anio, mes, monthrange(anio, mes)[1])
+
+    if fv:
+        # Alinear etiqueta con el mes del recibo / vencimiento (ej. octubre).
+        inicio = _inicio_en(fv.year, fv.month, fi.day if fi else 1)
+    elif fi and n >= 1:
+        ref = fi + relativedelta(months=n - 1)
+        inicio = _inicio_en(ref.year, ref.month, fi.day)
     if not inicio:
         return None, None
     fin = inicio + relativedelta(months=1) - timedelta(days=1)
