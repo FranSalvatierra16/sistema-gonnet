@@ -36581,9 +36581,42 @@ def editar_liquidacion(request, liquidacion_id):
 
             if dividir_operacion and partes_division:
                 mapa_partes = _mapa_liquidaciones_por_parte_division(liquidacion)
+                nros_plan = [int(p['numero']) for p in partes_division]
+                nros_con_monto = {
+                    int(p['numero'])
+                    for p in partes_division
+                    if parse_decimal_es(p.get('monto')) > 0
+                }
+                # Si quitaron la parte de «esta» liq del plan, reasignar sin pisar otra hermana.
+                if parte_esta_n not in nros_plan or parte_esta_n not in nros_con_monto:
+                    nuevo_n = None
+                    for p in partes_division:
+                        n = int(p['numero'])
+                        if parse_decimal_es(p.get('monto')) <= 0:
+                            continue
+                        ocupante = mapa_partes.get(n)
+                        if ocupante is None or ocupante.pk == liquidacion.pk:
+                            nuevo_n = n
+                            break
+                    if nuevo_n is None:
+                        for p in partes_division:
+                            if parse_decimal_es(p.get('monto')) > 0:
+                                nuevo_n = int(p['numero'])
+                                break
+                    parte_esta_n = int(nuevo_n or nros_plan[0])
+                    monto_propietario = parse_decimal_es(
+                        next(
+                            (p.get('monto') for p in partes_division if int(p['numero']) == parte_esta_n),
+                            monto_propietario,
+                        )
+                    )
+                for k, v in list(mapa_partes.items()):
+                    if v.pk == liquidacion.pk and k != parte_esta_n:
+                        del mapa_partes[k]
                 mapa_partes[parte_esta_n] = liquidacion
                 total_div_str = str(monto_propietario_base.quantize(Decimal('0.01')))
                 creadas_nuevas = []
+                canceladas_huerfanas = []
                 cero = Decimal('0')
 
                 for parte_spec in partes_division:
@@ -36678,8 +36711,24 @@ def editar_liquidacion(request, liquidacion_id):
                         liq_parte.save()
                         liq_parte.calcular_monto_a_pagar()
                     else:
-                        # Parte a 0: solo actualizar el plan JSON (queda pendiente).
-                        liq_parte.save(update_fields=['operaciones_incluidas'])
+                        # Parte a 0: cancelar hermana (ya no forma parte del plan).
+                        LiquidacionPropietario.objects.filter(pk=liq_parte.pk).update(
+                            estado='cancelada'
+                        )
+                        canceladas_huerfanas.append(liq_parte.id)
+                        mapa_partes.pop(nro, None)
+
+                # Hermanas cuyo número ya no está en el plan (ej. eran 3 y quedaron 2).
+                for nro_old, hermana in list(mapa_partes.items()):
+                    if hermana.pk == liquidacion.pk:
+                        continue
+                    if nro_old in nros_con_monto:
+                        continue
+                    LiquidacionPropietario.objects.filter(pk=hermana.pk).update(
+                        estado='cancelada'
+                    )
+                    canceladas_huerfanas.append(hermana.id)
+                    mapa_partes.pop(nro_old, None)
 
                 # Bloque division de ESTA liquidación
                 partes_esta = _copy_ops.deepcopy(partes_division)
@@ -36700,6 +36749,7 @@ def editar_liquidacion(request, liquidacion_id):
                 })
             else:
                 creadas_nuevas = []
+                canceladas_huerfanas = []
 
             liquidacion.propietario = propiedad.propietario
             liquidacion.propiedad = propiedad
@@ -36772,6 +36822,12 @@ def editar_liquidacion(request, liquidacion_id):
                     + ', '.join(f'#{i}' for i in creadas_nuevas)
                     + '.'
                 )
+            if canceladas_huerfanas:
+                msg += (
+                    ' Se cancelaron partes quitadas del plan: '
+                    + ', '.join(f'#{i}' for i in canceladas_huerfanas)
+                    + '.'
+                )
             messages.success(request, msg)
             return redirect('inmobiliaria:detalle_liquidacion', liquidacion_id=liquidacion.id)
         except Exception as e:
@@ -36833,7 +36889,8 @@ def editar_liquidacion(request, liquidacion_id):
     monto_prop_form = liquidacion.monto_propietario or 0
     if division_bootstrap and division_bootstrap.get('montoPropietarioTotal'):
         # Usar total planificado para validar suma de partes.
-        from inmobiliaria.decimal_utils import parse_decimal_monto
+        # (parse_decimal_monto ya está importado a nivel de módulo; no reimportar acá
+        # porque en POST deja UnboundLocalError en parse_decimal_es.)
         try:
             total_plan_dec = parse_decimal_monto(division_bootstrap['montoPropietarioTotal'])
             if total_plan_dec > 0:
