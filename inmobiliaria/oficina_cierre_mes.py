@@ -128,6 +128,16 @@ def reabrir_oficina_mes(sucursal, anio, mes):
 def resumen_desde_cierre(cierre, sucursal):
     data = _desde_json(cierre.resumen or {})
     data['sucursal'] = sucursal
+    # Reaplica básico vs comisiones en vivo (fotos viejas metían el básico
+    # de Funes en COMISIONES VENDEDORES).
+    try:
+        from inmobiliaria.oficina_resumen import aplicar_desglose_productores_en_resumen
+
+        data = aplicar_desglose_productores_en_resumen(
+            data, sucursal, cierre.anio, cierre.mes
+        )
+    except Exception:
+        pass
     return data
 
 

@@ -103,31 +103,169 @@ def _desglose_liquidacion_vendedores(sucursal, anio, mes):
       (comisiones + básico). Ej. Carla $1.904.288,87.
     - Solo básico, sin comisión → «SUELDOS» (no inventar una comisión).
       Ej. Funes $100.000 en noviembre.
+
+    Siempre recalcula en vivo (no usa la foto vieja de LiquidacionProductoresCierre
+    en formato vid→monto, que metía el básico en Comisiones).
     """
     from inmobiliaria.oficina_liquidacion_productores import (
         _desglose_fila_liquidacion_vendedor,
-        cierre_liquidacion_productores,
         construir_liquidacion_productores,
-        desglose_totales_vendedores_desde_cierre,
     )
-
-    cierre = cierre_liquidacion_productores(sucursal, anio, mes)
-    if cierre:
-        return desglose_totales_vendedores_desde_cierre(cierre)
+    from inmobiliaria.models import Vendedor
 
     data = construir_liquidacion_productores(sucursal, anio, mes)
     comisiones = {}
     basicos = {}
+    nombres = {}
     for fila in data.get('filas') or ():
         v = fila.get('vendedor')
         if not v:
             continue
         parts = _desglose_fila_liquidacion_vendedor(fila)
+        nombres[v.id] = (
+            fila.get('nombre')
+            or f'{(v.apellido or "").strip()}, {(v.nombre or "").strip()}'.strip(', ')
+            or str(v)
+        )
         if parts['comisiones'] != 0:
             comisiones[v.id] = parts['total']
         elif parts['basico'] != 0:
             basicos[v.id] = parts['basico']
-    return {'comisiones': comisiones, 'basicos': basicos}
+    # Completar nombres por si hace falta al armar filas del resumen.
+    faltan = (set(comisiones) | set(basicos)) - set(nombres)
+    if faltan:
+        for v in Vendedor.objects.filter(id__in=faltan).only('id', 'nombre', 'apellido'):
+            nombres[v.id] = str(v)
+    return {'comisiones': comisiones, 'basicos': basicos, 'nombres': nombres}
+
+
+def _filas_bloque_productores(montos_por_vid, nombres_por_vid=None):
+    """Arma filas {nombre, monto} ordenadas por nombre."""
+    nombres_por_vid = nombres_por_vid or {}
+    filas = []
+    for vid, monto in montos_por_vid.items():
+        monto = Decimal(str(monto or 0)).quantize(Decimal('0.01'))
+        if monto == 0:
+            continue
+        nombre = nombres_por_vid.get(vid) or f'Vendedor #{vid}'
+        filas.append({'nombre': nombre, 'monto': monto})
+    filas.sort(key=lambda f: (f['nombre'] or '').lower())
+    return filas
+
+
+def aplicar_desglose_productores_en_resumen(resumen, sucursal, anio, mes):
+    """
+    Reescribe SUELDOS / COMISIONES VENDEDORES del resumen con el desglose vivo.
+    Sirve para meses abiertos y para fotos de cierre que aún tenían el básico
+    de Funes dentro de Comisiones.
+    """
+    if not resumen or not sucursal:
+        return resumen
+    try:
+        desglose = _desglose_liquidacion_vendedores(sucursal, anio, mes)
+    except Exception:
+        logger.exception(
+            'aplicar_desglose_productores: falló liquidación (sucursal_id=%s %s-%02d)',
+            getattr(sucursal, 'pk', None),
+            anio,
+            mes,
+        )
+        return resumen
+
+    comisiones = desglose.get('comisiones') or {}
+    basicos = desglose.get('basicos') or {}
+    nombres = desglose.get('nombres') or {}
+
+    bloques = list(resumen.get('bloques_egresos') or [])
+    total_egresos_prev = Decimal(str(resumen.get('total_egresos') or 0))
+    delta = Decimal('0')
+    nuevos = []
+    vistos = set()
+
+    for bloque in bloques:
+        titulo = (bloque.get('titulo') or '').strip().upper()
+        if titulo == 'COMISIONES VENDEDORES':
+            vistos.add('COMISIONES VENDEDORES')
+            viejo = Decimal(str(bloque.get('total') or 0))
+            filas = _filas_bloque_productores(comisiones, nombres)
+            nuevo_total = sum((f['monto'] for f in filas), Decimal('0'))
+            delta += nuevo_total - viejo
+            nuevos.append({
+                **bloque,
+                'filas': filas,
+                'total': nuevo_total,
+            })
+        elif titulo == 'SUELDOS':
+            vistos.add('SUELDOS')
+            viejo = Decimal(str(bloque.get('total') or 0))
+            # Conservar filas de sueldos que no vienen de la liquidación
+            # (cargas manuales / GastoOficina sin productor liquidado).
+            vids_basico = set(basicos)
+            nombres_basico = {
+                (nombres.get(vid) or '').strip().lower()
+                for vid in vids_basico
+            }
+            filas_keep = []
+            for f in (bloque.get('filas') or []):
+                nom = (f.get('nombre') or '').strip()
+                if nom.lower() in nombres_basico:
+                    continue
+                # Si el nombre coincide con un productor de comisiones, era el
+                # básico mal metido en otro bloque: no lo dupliques en SUELDOS
+                # salvo que esté en basicos.
+                filas_keep.append({
+                    'nombre': nom,
+                    'monto': Decimal(str(f.get('monto') or 0)).quantize(Decimal('0.01')),
+                })
+            filas_basico = _filas_bloque_productores(basicos, nombres)
+            filas = filas_keep + filas_basico
+            filas = [f for f in filas if f['monto'] != 0]
+            filas.sort(key=lambda f: (f['nombre'] or '').lower())
+            nuevo_total = sum((f['monto'] for f in filas), Decimal('0'))
+            delta += nuevo_total - viejo
+            nuevos.append({
+                **bloque,
+                'filas': filas,
+                'total': nuevo_total,
+            })
+        else:
+            nuevos.append(bloque)
+
+    if 'COMISIONES VENDEDORES' not in vistos and comisiones:
+        filas = _filas_bloque_productores(comisiones, nombres)
+        total = sum((f['monto'] for f in filas), Decimal('0'))
+        nuevos.append({
+            'titulo': 'COMISIONES VENDEDORES',
+            'filas': filas,
+            'total': total,
+        })
+        delta += total
+    if 'SUELDOS' not in vistos and basicos:
+        filas = _filas_bloque_productores(basicos, nombres)
+        total = sum((f['monto'] for f in filas), Decimal('0'))
+        # Insertar SUELDOS antes de comisiones si se puede.
+        insert_at = 0
+        for i, b in enumerate(nuevos):
+            if (b.get('titulo') or '').upper() == 'COMISIONES VENDEDORES':
+                insert_at = i
+                break
+        else:
+            insert_at = len(nuevos)
+        nuevos.insert(insert_at, {
+            'titulo': 'SUELDOS',
+            'filas': filas,
+            'total': total,
+        })
+        delta += total
+
+    resumen['bloques_egresos'] = nuevos
+    nuevo_total_eg = (total_egresos_prev + delta).quantize(Decimal('0.01'))
+    resumen['total_egresos'] = nuevo_total_eg
+    reciclables = Decimal(str(resumen.get('total_reciclables') or 0))
+    resumen['total_egresos_normales'] = (nuevo_total_eg - reciclables).quantize(Decimal('0.01'))
+    ingresos = Decimal(str(resumen.get('total_ingresos') or 0))
+    resumen['saldo'] = (ingresos - nuevo_total_eg).quantize(Decimal('0.01'))
+    return resumen
 
 
 def _totales_liquidacion_vendedores(sucursal, anio, mes):
@@ -814,6 +952,7 @@ def construir_resumen_cierre(sucursal, anio, mes):
         desglose_liq = _desglose_liquidacion_vendedores(sucursal, anio, mes)
         liquidacion_comisiones = desglose_liq.get('comisiones') or {}
         liquidacion_basicos = desglose_liq.get('basicos') or {}
+        liquidacion_nombres = desglose_liq.get('nombres') or {}
     except Exception:
         logger.exception(
             'resumen_cierre: falló liquidación productores (sucursal_id=%s)',
@@ -821,6 +960,7 @@ def construir_resumen_cierre(sucursal, anio, mes):
         )
         liquidacion_comisiones = {}
         liquidacion_basicos = {}
+        liquidacion_nombres = {}
     honorarios_map, total_fondo_mant, total_fondos_cochera = _honorarios_por_etiqueta(
         sucursal, fecha_desde, fecha_hasta
     )
@@ -973,7 +1113,7 @@ def construir_resumen_cierre(sucursal, anio, mes):
                 if vid in usados or monto <= 0:
                     continue
                 v = vendedores_map.get(vid)
-                nombre = str(v) if v else f'Vendedor #{vid}'
+                nombre = liquidacion_nombres.get(vid) or (str(v) if v else f'Vendedor #{vid}')
                 filas.append({'nombre': nombre, 'monto': monto})
         elif nombre_raiz == 'Sueldos':
             usados = {h.vendedor_id for h in hijos if h.vendedor_id}
@@ -981,7 +1121,7 @@ def construir_resumen_cierre(sucursal, anio, mes):
                 if vid in usados or monto <= 0:
                     continue
                 v = vendedores_map.get(vid)
-                nombre = str(v) if v else f'Vendedor #{vid}'
+                nombre = liquidacion_nombres.get(vid) or (str(v) if v else f'Vendedor #{vid}')
                 filas.append({'nombre': nombre, 'monto': monto})
 
         total_bloque = sum((f['monto'] for f in filas), Decimal('0'))
