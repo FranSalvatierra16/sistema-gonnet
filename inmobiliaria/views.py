@@ -30514,7 +30514,7 @@ def _reparar_liquidaciones_cerradas_ya_pagadas(sucursal):
     """
     Pasa a «pagada» las cerradas ya cobradas por caja:
     - con PagoLiquidacion suficiente, o
-    - buscando egresos LQ huérfanos y vinculándolos.
+    - con egreso vinculado / buscado por número-concepto.
     """
     from django.db.models import F, Sum, Value
     from django.db.models.functions import Coalesce
@@ -30533,19 +30533,30 @@ def _reparar_liquidaciones_cerradas_ya_pagadas(sucursal):
     )
     n = qs.update(estado='pagada')
 
-    # Sin pagos aún: intentar vincular egreso de caja por número/concepto.
-    huérfanas = list(
-        LiquidacionPropietario.objects.filter(sucursal=sucursal, estado='cerrada')
-        .annotate(pagado=Coalesce(Sum('pagos__monto'), zero))
-        .filter(pagado=0)
-        .order_by('-id')[:200]
+    # Con egreso ya apuntado en la liquidación (aunque el monto no cierre exacto).
+    con_mov_ids = list(
+        LiquidacionPropietario.objects.filter(
+            sucursal=sucursal,
+            estado='cerrada',
+            movimiento_caja_id__isnull=False,
+        ).order_by('-id')[:300].values_list('id', flat=True)
     )
-    for liq in huérfanas:
+    # Sin vínculo: buscar egreso huérfano (incluye las recientes).
+    sin_mov_ids = list(
+        LiquidacionPropietario.objects.filter(
+            sucursal=sucursal,
+            estado='cerrada',
+            movimiento_caja_id__isnull=True,
+        ).order_by('-id')[:300].values_list('id', flat=True)
+    )
+    ids = list(dict.fromkeys(list(con_mov_ids) + list(sin_mov_ids)))
+    for lid in ids:
         try:
-            if _asegurar_liquidacion_pagada_si_corresponde(liq):
+            liq = LiquidacionPropietario.objects.filter(id=lid, estado='cerrada').first()
+            if liq and _asegurar_liquidacion_pagada_si_corresponde(liq):
                 n += 1
         except Exception:
-            logger.exception('No se pudo vincular pago caja a liquidación #%s', liq.id)
+            logger.exception('No se pudo vincular pago caja a liquidación #%s', lid)
     return n
 
 
@@ -37058,8 +37069,8 @@ def marcar_liquidacion_oficina(request, liquidacion_id):
 @require_POST
 def marcar_liquidacion_pagada(request, liquidacion_id):
     """
-    Marca la liquidación como pagada y la cierra (sin egreso de caja).
-    Mismo criterio administrativo que «Marcar como Oficina».
+    Marca la liquidación como pagada.
+    Si hay egreso de caja del pago, lo vincula (PagoLiquidacion + movimiento_caja).
     """
     liquidacion = get_object_or_404(
         LiquidacionPropietario,
@@ -37069,9 +37080,23 @@ def marcar_liquidacion_pagada(request, liquidacion_id):
     )
 
     liquidacion.calcular_monto_a_pagar()
-    liquidacion.estado = 'pagada'
-    liquidacion.fecha_procesamiento = timezone.now()
-    liquidacion.save(update_fields=['estado', 'fecha_procesamiento', 'monto_gastos', 'monto_a_pagar'])
+    if liquidacion.estado == 'pendiente':
+        liquidacion.estado = 'cerrada'
+        liquidacion.fecha_procesamiento = timezone.now()
+        liquidacion.save(update_fields=['estado', 'fecha_procesamiento', 'monto_gastos', 'monto_a_pagar'])
+        liquidacion.refresh_from_db()
+
+    vinculado = _asegurar_liquidacion_pagada_si_corresponde(liquidacion)
+    liquidacion.refresh_from_db()
+    if liquidacion.estado != 'pagada':
+        # Sin egreso encontrado: marcar igual (pago administrativo).
+        LiquidacionPropietario.objects.filter(pk=liquidacion.pk).update(
+            estado='pagada',
+            fecha_procesamiento=timezone.now(),
+        )
+        liquidacion.refresh_from_db()
+        vinculado = False
+
     liquidacion.sync_gasto_saldo_negativo_pendiente()
 
     from inmobiliaria.models.comision import confirmar_comisiones_por_liquidacion
@@ -37080,11 +37105,16 @@ def marcar_liquidacion_pagada(request, liquidacion_id):
 
     if (liquidacion.monto_a_pagar or 0) < 0:
         msg = (
-            'Liquidación marcada como Pagada y cerrada. Quedó saldo en contra del propietario; '
+            'Liquidación marcada como Pagada. Quedó saldo en contra del propietario; '
             'se generó un movimiento «Liquidación pendiente» para la próxima liquidación.'
         )
+    elif vinculado or liquidacion.movimiento_caja_id:
+        msg = (
+            f'Liquidación #{liquidacion.id} marcada como Pagada '
+            f'y conectada al egreso de caja.'
+        )
     else:
-        msg = 'Liquidación marcada como Pagada y cerrada.'
+        msg = 'Liquidación marcada como Pagada.'
     messages.success(request, msg)
     return redirect('inmobiliaria:detalle_liquidacion', liquidacion_id=liquidacion.id)
 
@@ -37582,11 +37612,21 @@ def _asegurar_liquidacion_pagada_si_corresponde(liquidacion):
     if not debe_pagar:
         return False
 
-    liquidacion.estado = 'pagada'
-    if not liquidacion.fecha_procesamiento:
-        liquidacion.fecha_procesamiento = timezone.now()
-    liquidacion.save(update_fields=['estado', 'fecha_procesamiento'])
-    return True
+    ahora = timezone.now()
+    # update() evita side-effects del save() del modelo.
+    updated = LiquidacionPropietario.objects.filter(
+        pk=liquidacion.pk,
+        estado='cerrada',
+    ).update(
+        estado='pagada',
+        fecha_procesamiento=liquidacion.fecha_procesamiento or ahora,
+    )
+    if updated:
+        liquidacion.estado = 'pagada'
+        if not liquidacion.fecha_procesamiento:
+            liquidacion.fecha_procesamiento = ahora
+        return True
+    return False
 
 
 def _pagar_liquidaciones_en_caja(request, liquidaciones, permitir_volver_a_pagar=False):
