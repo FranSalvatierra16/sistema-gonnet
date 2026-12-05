@@ -1045,10 +1045,11 @@ class BuscarPropiedadesForm(forms.Form):
         required=False,
         label='Ficha',
         widget=forms.TextInput(attrs={
-            'class': 'form-control',
+            'class': 'form-control no-monto-ar',
             'placeholder': 'Nº ficha',
             'inputmode': 'numeric',
             'autocomplete': 'off',
+            'data-no-monto-ar': '1',
             'style': 'min-width: 110px; max-width: 140px;',
         }),
     )

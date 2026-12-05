@@ -6609,6 +6609,24 @@ def calcular_disponibilidad_real(propiedad, disponibilidades, reservas, fecha_in
     return None
 
 
+def _ficha_busqueda_id(raw):
+    """
+    Normaliza el nº de ficha (Propiedad.pk CharField).
+    Limpia basura de la máscara de montos (ej. 200317.00 / 200.317,00).
+    """
+    s = (raw or '').strip()
+    if not s:
+        return None
+    if re.fullmatch(r'\d+\.\d{2}', s):
+        s = s.split('.', 1)[0]
+    elif re.fullmatch(r'\d{1,3}(\.\d{3})+(,\d{1,2})?', s):
+        s = s.replace('.', '').split(',', 1)[0]
+    elif re.fullmatch(r'\d+,\d{1,2}', s):
+        s = s.split(',', 1)[0]
+    s = s.strip()
+    return s or None
+
+
 @login_required
 def buscar_propiedades_reserva(request):
     # FUNCIÓN: buscar_propiedades_reserva - cálculo día por día con temporadas ✅
@@ -6672,13 +6690,7 @@ def buscar_propiedades_reserva(request):
         if vista:
             propiedades = propiedades.filter(vista__in=vista)
 
-        ficha_raw = (form.cleaned_data.get('ficha') or '').strip()
-        ficha_id = None
-        if ficha_raw:
-            try:
-                ficha_id = int(ficha_raw)
-            except (TypeError, ValueError):
-                ficha_id = None
+        ficha_id = _ficha_busqueda_id(form.cleaned_data.get('ficha'))
         if ficha_id is not None:
             propiedades = propiedades.filter(pk=ficha_id)
 
@@ -20194,13 +20206,7 @@ def buscar_propiedades(request):
         if vista:
             propiedades = propiedades.filter(vista__in=vista)
 
-        ficha_raw = (form.cleaned_data.get('ficha') or '').strip()
-        ficha_id = None
-        if ficha_raw:
-            try:
-                ficha_id = int(ficha_raw)
-            except (TypeError, ValueError):
-                ficha_id = None
+        ficha_id = _ficha_busqueda_id(form.cleaned_data.get('ficha'))
         if ficha_id is not None:
             propiedades = propiedades.filter(pk=ficha_id)
 
@@ -20256,17 +20262,21 @@ def buscar_propiedades(request):
         ids_en_lista = {p.id for p in propiedades_lista}
         ids_faltantes = set(pendientes_qs.values_list('propiedad_id', flat=True)) - ids_en_lista
         if ids_faltantes:
-            extra_qs = Propiedad.objects.filter(id__in=ids_faltantes)
-            if ambientes:
-                extra_qs = extra_qs.filter(ambientes=ambientes)
-            if origen:
-                extra_qs = extra_qs.filter(ubicacion__icontains=origen)
-            if destino:
-                extra_qs = extra_qs.filter(ubicacion__icontains=destino)
-            extra_qs = extra_qs.select_related('propietario', 'sucursal').prefetch_related(
-                Prefetch('precios', queryset=Precio.objects.all(), to_attr='todos_precios')
-            )
-            propiedades_lista.extend(list(extra_qs))
+            # Con ficha concreta no mezclar otras unidades pendientes.
+            if ficha_id is not None:
+                ids_faltantes &= {ficha_id}
+            if ids_faltantes:
+                extra_qs = Propiedad.objects.filter(id__in=ids_faltantes)
+                if ambientes and ficha_id is None:
+                    extra_qs = extra_qs.filter(ambientes=ambientes)
+                if origen:
+                    extra_qs = extra_qs.filter(ubicacion__icontains=origen)
+                if destino:
+                    extra_qs = extra_qs.filter(ubicacion__icontains=destino)
+                extra_qs = extra_qs.select_related('propietario', 'sucursal').prefetch_related(
+                    Prefetch('precios', queryset=Precio.objects.all(), to_attr='todos_precios')
+                )
+                propiedades_lista.extend(list(extra_qs))
 
         from inmobiliaria.busqueda_propiedades_reserva import (
             buscar_reserva_termina_en_inicio_mem,
