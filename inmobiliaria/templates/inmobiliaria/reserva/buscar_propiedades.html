@@ -5963,9 +5963,13 @@ window.verHistorial = function() {
                         h.es_libre_invierno ?
                         '<small class="text-muted">Disponible para alquiler invierno</small>' :
                         '-';
-                    let accionesOMonto = '<td>-</td>';
+                    const reciboBtn = h.url_recibo
+                        ? `<a href="${h.url_recibo}" class="btn btn-outline-primary btn-sm" target="_blank" rel="noopener" title="Ver recibo"><i class="fas fa-receipt"></i> Recibo</a>`
+                        : '';
+                    let accionesOMonto = `<td class="text-nowrap">${reciboBtn || '-'}</td>`;
                     if (ES_SUPER_ADMIN && h.reserva_id) {
                         accionesOMonto = `<td class="text-nowrap">
+                            ${reciboBtn}
                             <button type="button"
                                     class="btn btn-info btn-sm ver-monto-reserva"
                                     data-reserva-id="${h.reserva_id}"
@@ -5975,12 +5979,15 @@ window.verHistorial = function() {
                             </button>
                             ${h.monto ? `<div class="small text-muted mt-1">${h.monto}</div>` : ''}
                         </td>`;
-                    } else if (ES_SUPER_ADMIN && h.monto) {
+                    } else if (ES_SUPER_ADMIN && h.monto && !h.reserva_id && !h.contrato_id) {
                         accionesOMonto = `<td class="text-end text-nowrap fw-semibold">${h.monto}</td>`;
                     } else if (h.contrato_id) {
-                        accionesOMonto = `<td>
+                        accionesOMonto = `<td class="text-nowrap">
+                            ${reciboBtn}
                             <a href="/contratos/${h.contrato_id}/" class="btn btn-outline-info btn-sm" target="_blank" rel="noopener">Ver contrato</a>
                         </td>`;
+                    } else if (reciboBtn) {
+                        accionesOMonto = `<td class="text-nowrap">${reciboBtn}</td>`;
                     }
                     
                     return `

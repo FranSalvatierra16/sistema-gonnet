@@ -1493,8 +1493,14 @@
                                     {% endif %}
                                 </td>
                                 <td>{{ historial.fecha_actualizacion|date:"d/m/Y H:i" }}</td>
-                                <td>
+                                <td class="text-nowrap">
                                     {% if historial.reserva %}
+                                        <a href="{% url 'inmobiliaria:ver_recibo' historial.reserva.id %}"
+                                           class="btn btn-outline-primary btn-sm"
+                                           target="_blank" rel="noopener"
+                                           title="Ver recibo">
+                                            <i class="fas fa-receipt"></i> Recibo
+                                        </a>
                                         {% if user.is_superuser or user.nivel >= 4 %}
                                         <button type="button" 
                                                 class="btn btn-info btn-sm ver-monto-reserva"
@@ -1533,6 +1539,12 @@
                                         </form>
                                         {% endif %}
                                     {% elif historial.es_invierno or historial.es_contrato_largo %}
+                                        <a href="{% url 'inmobiliaria:recibo_contrato_24' historial.contrato.id %}"
+                                           class="btn btn-outline-primary btn-sm"
+                                           target="_blank" rel="noopener"
+                                           title="Ver recibo">
+                                            <i class="fas fa-receipt"></i> Recibo
+                                        </a>
                                         <a href="{% url 'inmobiliaria:detalle_contrato' historial.contrato.id %}" class="btn btn-outline-info btn-sm" title="Ver contrato" target="_blank">
                                             <i class="fas fa-file-contract"></i> Ver contrato
                                         </a>

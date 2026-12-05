@@ -11380,12 +11380,13 @@ def ver_historial_disponibilidad(request, propiedad_id):
 
     items = []
     for h in historial_qs:
+        rid = h.reserva.id if h.reserva else None
         items.append({
             'id': h.id,
             'fecha_inicio': h.fecha_inicio.strftime('%d/%m/%Y'),
             'fecha_fin': h.fecha_fin.strftime('%d/%m/%Y'),
             'estado': h.estado,
-            'reserva_id': h.reserva.id if h.reserva else None,
+            'reserva_id': rid,
             'cliente': h.reserva.cliente.nombre if h.reserva and h.reserva.cliente else None,
             'ultima_actualizacion': h.fecha_actualizacion.strftime('%d/%m/%Y %H:%M'),
             'es_invierno': False,
@@ -11395,6 +11396,7 @@ def ver_historial_disponibilidad(request, propiedad_id):
             'inquilino_texto': None,
             'es_libre_invierno': False,
             'monto': _monto_operacion_historial(request, reserva=h.reserva),
+            'url_recibo': reverse('inmobiliaria:ver_recibo', args=[rid]) if rid else None,
             '_sort': (h.fecha_inicio, h.fecha_fin),
         })
 
@@ -11434,6 +11436,7 @@ def ver_historial_disponibilidad(request, propiedad_id):
             'inquilino_texto': f'{c.inquilino.apellido}, {c.inquilino.nombre}' if c.inquilino else '-',
             'es_libre_invierno': False,
             'monto': _monto_operacion_historial(request, contrato=c),
+            'url_recibo': reverse('inmobiliaria:recibo_contrato_24', args=[c.id]),
             '_sort': (c.fecha_inicio, c.fecha_fin),
         })
 
@@ -11453,6 +11456,7 @@ def ver_historial_disponibilidad(request, propiedad_id):
             'inquilino_texto': f'{c.inquilino.apellido}, {c.inquilino.nombre}' if c.inquilino else '-',
             'es_libre_invierno': False,
             'monto': _monto_operacion_historial(request, contrato=c),
+            'url_recibo': reverse('inmobiliaria:recibo_contrato_24', args=[c.id]),
             '_sort': (c.fecha_inicio, c.fecha_fin),
         })
 
