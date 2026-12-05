@@ -581,10 +581,39 @@ class MovimientoCaja(models.Model):
     def listado_concepto_l1(self):
         """Primera línea del bloque «Concepto» (categoría, estilo listado de caja)."""
         texto = self.concepto_sin_pipe_conceptos().lower()
-        if 'vale' in texto:
-            return 'VALE PERSONAL'
-        if 'devoluc' in texto and ('garant' in texto or 'deposito' in texto or 'depósito' in texto):
+        detalle = (self.concepto_detalle or '').lower()
+        blob = f'{texto}\n{detalle}'
+        es_egreso = (self.tipo or '').strip().upper() in (
+            TipoMovimientoCajaEnum.EGRESO,
+            'EG',
+            'E',
+            'EGRESO',
+        )
+        # D.D.G. antes que vale: «Valentina» contiene «vale» y no debe ganar.
+        # También egresos con «Depósito de Garantía» mal cargados como Vale Personal
+        # (ej. Caja 251 / Contrato #278 Ley Valentina).
+        if (
+            'devolucion_deposito_operacion_id' in detalle
+            or 'devolucion_deposito_contrato_id' in detalle
+            or 'devolucion_deposito_reserva_id' in detalle
+            or (
+                'devoluc' in blob
+                and ('garant' in blob or 'deposito' in blob or 'depósito' in blob)
+            )
+            or (
+                es_egreso
+                and (
+                    'deposito de garantia' in blob
+                    or 'depósito de garantía' in blob
+                    or 'deposito de garantía' in blob
+                    or 'depósito de garantia' in blob
+                )
+            )
+        ):
             return 'D.D.G.'
+        # Palabra completa «vale(s)» (no substring de Valentina).
+        if _CONCEPTO_VALE_NOMBRE_RE.search(texto):
+            return 'VALE PERSONAL'
         clave = (self.tipo_comprobante or '').strip().upper()
         if clave == 'RE':
             clave = 'RC'

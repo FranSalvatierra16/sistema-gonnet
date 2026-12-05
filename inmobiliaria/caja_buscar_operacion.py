@@ -146,7 +146,7 @@ def _monto_deposito_cobrado_contrato(contrato) -> Decimal:
     return total
 
 
-def _ya_devolvio_deposito_contrato(contrato) -> bool:
+def _ya_devolvio_deposito_contrato(contrato, excluir_movimiento_id=None) -> bool:
     cid = int(contrato.id)
     from django.db.models import Q
 
@@ -156,12 +156,15 @@ def _ya_devolvio_deposito_contrato(contrato) -> bool:
         | Q(concepto_detalle__icontains=f'"devolucion_deposito_contrato_id": {cid}')
         | Q(concepto_detalle__icontains=f'"devolucion_deposito_contrato_id":{cid}')
     )
-    return MovimientoCaja.objects.filter(
+    qs = MovimientoCaja.objects.filter(
         sucursal=contrato.sucursal,
         propiedad=contrato.propiedad,
         tipo=TipoMovimientoCajaEnum.EGRESO,
         fecha_eliminacion__isnull=True,
-    ).filter(q).exists()
+    ).filter(q)
+    if excluir_movimiento_id:
+        qs = qs.exclude(pk=int(excluir_movimiento_id))
+    return qs.exists()
 
 
 def datos_operacion_contrato_caja(contrato) -> dict:

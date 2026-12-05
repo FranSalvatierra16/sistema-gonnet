@@ -15882,6 +15882,7 @@ def _form_post_desde_movimiento(movimiento):
             data = json.loads(cd_raw)
             if isinstance(data, dict):
                 for key, tipo in (
+                    ('devolucion_deposito_operacion_id', 'reserva'),
                     ('devolucion_deposito_reserva_id', 'reserva'),
                     ('devolucion_deposito_contrato_id', 'contrato'),
                     ('reserva_id', 'reserva'),
@@ -15901,6 +15902,15 @@ def _form_post_desde_movimiento(movimiento):
             fp['operacion_ref_tipo'] = 'reserva'
             fp['operacion_ref_id'] = match_op.group(1)
             fp['reserva_operacion_id'] = match_op.group(1)
+        else:
+            match_ct = re.search(
+                r'Devoluci[oó]n\s+dep[oó]sito\s+contrato\s+(\d+)',
+                raw_concepto,
+                re.IGNORECASE,
+            )
+            if match_ct:
+                fp['operacion_ref_tipo'] = 'contrato'
+                fp['operacion_ref_id'] = match_ct.group(1)
 
     return fp
 
@@ -16832,7 +16842,12 @@ def nuevo_movimiento(request, numero_caja=None):
                         id=ref_id, sucursal=sucursal, eliminada=False
                     ).select_related('propiedad').first()
                 err_dev = validar_devolucion_deposito_caja(
-                    entidad_dev, total_mov, tipo=ref_tipo
+                    entidad_dev,
+                    total_mov,
+                    tipo=ref_tipo,
+                    excluir_movimiento_id=(
+                        movimiento_edicion.id if movimiento_edicion else None
+                    ),
                 )
                 if err_dev:
                     messages.error(request, err_dev)

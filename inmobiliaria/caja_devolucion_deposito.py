@@ -861,7 +861,7 @@ def _egreso_es_devolucion_deposito_reserva(movimiento, reserva, nombre_concepto_
     return False
 
 
-def ya_devolvio_deposito_reserva(reserva) -> bool:
+def ya_devolvio_deposito_reserva(reserva, excluir_movimiento_id=None) -> bool:
     rid = int(reserva.id)
     nombre_140 = concepto_devolucion_deposito_catalogo(reserva.sucursal).get('nombre') or ''
     qs = MovimientoCaja.objects.filter(
@@ -869,6 +869,8 @@ def ya_devolvio_deposito_reserva(reserva) -> bool:
         tipo=TipoMovimientoCajaEnum.EGRESO,
         fecha_eliminacion__isnull=True,
     )
+    if excluir_movimiento_id:
+        qs = qs.exclude(pk=int(excluir_movimiento_id))
     patrones = (
         f'Devolución depósito operación {rid}',
         f'Devolucion deposito operacion {rid}',
@@ -945,8 +947,18 @@ def datos_operacion_reserva_caja(reserva) -> dict:
     }
 
 
-def validar_devolucion_deposito_caja(entidad, monto_total: Decimal, *, tipo: str = 'reserva') -> str | None:
-    """None si OK; mensaje de error si no se puede registrar."""
+def validar_devolucion_deposito_caja(
+    entidad,
+    monto_total: Decimal,
+    *,
+    tipo: str = 'reserva',
+    excluir_movimiento_id=None,
+) -> str | None:
+    """None si OK; mensaje de error si no se puede registrar.
+
+    ``excluir_movimiento_id``: al editar un egreso DDG existente, no contar ese
+    mismo movimiento como «ya devuelto».
+    """
     if not entidad:
         return 'Operación no encontrada.'
     tipo = (tipo or 'reserva').strip().lower()
@@ -957,7 +969,7 @@ def validar_devolucion_deposito_caja(entidad, monto_total: Decimal, *, tipo: str
             _ya_devolvio_deposito_contrato,
         )
 
-        if _ya_devolvio_deposito_contrato(entidad):
+        if _ya_devolvio_deposito_contrato(entidad, excluir_movimiento_id=excluir_movimiento_id):
             return f'Ya se registró la devolución del depósito del contrato #{eid}.'
         cobrado = _monto_deposito_cobrado_contrato(entidad)
         if cobrado <= Decimal('0.05'):
@@ -967,7 +979,7 @@ def validar_devolucion_deposito_caja(entidad, monto_total: Decimal, *, tipo: str
             )
         sugerido = cobrado if cobrado > 0 else Decimal(str(entidad.deposito_garantia or 0))
     else:
-        if ya_devolvio_deposito_reserva(entidad):
+        if ya_devolvio_deposito_reserva(entidad, excluir_movimiento_id=excluir_movimiento_id):
             return f'Ya se registró la devolución del depósito de la operación #{eid}.'
         if deposito_estado_reserva(entidad) != 'pagado':
             return (
