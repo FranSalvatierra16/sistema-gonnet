@@ -5725,21 +5725,33 @@ def listado_salidas(request):
     salidas.sort(key=_sort_salida)
 
     # Agenda: contratos con día y/o hora ya cargados (alrededor de la fecha filtrada).
+    # Ventana amplia: la salida operativa suele adelantarse varios días respecto de fecha_fin.
     agenda = []
     if incluir_contratos:
         from datetime import timedelta
-        desde_ag = fecha_obj - timedelta(days=7)
+        desde_ag = fecha_obj - timedelta(days=21)
         hasta_ag = fecha_obj + timedelta(days=21)
         qs_ag = (
             ContratoAlquiler.objects.filter(sucursal=request.user.sucursal)
             .exclude(estado__in=['reservado', 'rescindido'])
             .filter(
+                # 1) fecha_salida dentro de la ventana
                 models.Q(fecha_salida__gte=desde_ag, fecha_salida__lte=hasta_ag)
+                # 2) solo hora cargada, sin fecha_salida → usar fecha_fin
                 | models.Q(
                     fecha_salida__isnull=True,
                     fecha_fin__gte=desde_ag,
                     fecha_fin__lte=hasta_ag,
                     hora_salida__isnull=False,
+                )
+                # 3) contratos del día filtrado (fecha_fin) ya cargados,
+                #    aunque fecha_salida esté fuera de la ventana (ej. salida el 5, fin el 15)
+                | (
+                    models.Q(fecha_fin=fecha_obj)
+                    & (
+                        models.Q(fecha_salida__isnull=False)
+                        | models.Q(hora_salida__isnull=False)
+                    )
                 )
             )
             .select_related('inquilino', 'propiedad', 'propiedad__propietario', 'vendedor')
@@ -5843,6 +5855,9 @@ def guardar_salida_contrato(request, contrato_id):
 
     raw_hora = (request.POST.get('hora_salida') or '').strip()
     raw_fecha = (request.POST.get('fecha_salida') or '').strip()
+    # Si mandan fecha pero la hora viene vacía, no pisar una hora ya cargada
+    # (evita carrera al auto-guardar día y luego hora).
+    preservar_hora = bool(raw_fecha) and not raw_hora and contrato.hora_salida is not None
 
     hora = None
     if raw_hora:
@@ -5851,6 +5866,8 @@ def guardar_salida_contrato(request, contrato_id):
             hora = _time(int(partes[0]), int(partes[1]) if len(partes) > 1 else 0)
         except (ValueError, TypeError, IndexError):
             return JsonResponse({'ok': False, 'error': 'Hora inválida.'}, status=400)
+    elif preservar_hora:
+        hora = contrato.hora_salida
 
     fecha_sal = None
     if raw_fecha:

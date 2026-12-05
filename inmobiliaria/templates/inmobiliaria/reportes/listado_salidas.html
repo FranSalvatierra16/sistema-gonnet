@@ -187,7 +187,7 @@
         <div class="card-header bg-danger text-white d-flex justify-content-between align-items-center flex-wrap gap-2">
             <div>
                 <strong><i class="fas fa-calendar-check me-1"></i> Agenda de salidas cargadas</strong>
-                <span class="ms-2 small opacity-75">Se arma a medida que guardás día y/o hora · ordenadas por día y hora</span>
+                <span class="ms-2 small opacity-75">Se arma a medida que guardás día y/o hora · incluye salidas adelantadas (±21 días) · ordenadas por día y hora</span>
             </div>
             <div class="d-flex align-items-center gap-2">
                 <button type="button" class="btn btn-sm btn-light no-print" onclick="imprimirListadoSalidas('agenda')" title="Imprimir agenda">
@@ -417,9 +417,27 @@ function imprimirListadoSalidas(modo) {
         if (badge) badge.textContent = String(n);
     }
 
+    var saveChainByContrato = {};
+    var saveTimerByContrato = {};
+    var saveSeqByContrato = {};
+
     function guardarFila(tr) {
         var contratoId = tr.getAttribute('data-contrato-id');
         if (!contratoId) return;
+        // Debounce: al cargar día y luego hora, un solo POST con ambos valores.
+        clearTimeout(saveTimerByContrato[contratoId]);
+        saveTimerByContrato[contratoId] = setTimeout(function () {
+            var prev = saveChainByContrato[contratoId] || Promise.resolve();
+            saveChainByContrato[contratoId] = prev.catch(function () {}).then(function () {
+                return guardarFilaNow(tr);
+            });
+        }, 400);
+    }
+
+    function guardarFilaNow(tr) {
+        var contratoId = tr.getAttribute('data-contrato-id');
+        if (!contratoId) return Promise.resolve();
+        var seq = (saveSeqByContrato[contratoId] = (saveSeqByContrato[contratoId] || 0) + 1);
         var horaInp = tr.querySelector('.salida-hora');
         var fechaInp = tr.querySelector('.salida-fecha');
         var btn = tr.querySelector('.btn-guardar-salida');
@@ -452,7 +470,7 @@ function imprimirListadoSalidas(modo) {
             btn.classList.add('btn-secondary');
             btn.classList.remove('btn-success', 'btn-danger');
         }
-        fetch('{% url "inmobiliaria:guardar_salida_contrato" 0 %}'.replace('/0/', '/' + contratoId + '/'), {
+        return fetch('{% url "inmobiliaria:guardar_salida_contrato" 0 %}'.replace('/0/', '/' + contratoId + '/'), {
             method: 'POST',
             headers: {
                 'X-CSRFToken': csrfToken(),
@@ -475,11 +493,14 @@ function imprimirListadoSalidas(modo) {
             });
         })
           .then(function (res) {
+            if (seq !== saveSeqByContrato[contratoId]) return;
             if (!res.ok || !res.d.ok) {
                 alert((res.d && res.d.error) ? res.d.error : 'No se pudo guardar.');
                 pintarCandado(btn && btn.getAttribute('data-confirmado') === '1');
                 return;
             }
+            if (fechaInp && res.d.fecha_salida) fechaInp.value = res.d.fecha_salida;
+            if (horaInp) horaInp.value = res.d.hora_salida || '';
             var printHora = tr.querySelector('.print-only-hora');
             var printDia = tr.querySelector('.print-only-dia');
             var lab = tr.querySelector('.salida-dia-nombre');
@@ -493,6 +514,7 @@ function imprimirListadoSalidas(modo) {
             pintarCandado(!!res.d.confirmado);
           })
           .catch(function (err) {
+            if (seq !== saveSeqByContrato[contratoId]) return;
             alert((err && err.message) ? err.message : 'Error de red al guardar.');
             pintarCandado(btn && btn.getAttribute('data-confirmado') === '1');
           });
