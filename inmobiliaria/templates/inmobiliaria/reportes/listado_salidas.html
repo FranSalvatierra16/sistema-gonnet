@@ -6,6 +6,7 @@
 
 {% block content %}
 <div class="w-100 mt-3 listado-entradas-salidas" style="max-width: 100vw;">
+    {% csrf_token %}
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3 no-print">
         <div>
             <h1 class="h4 mb-1"><i class="fas fa-sign-out-alt text-danger"></i> Listado de Salidas</h1>
@@ -155,7 +156,7 @@
                                         class="btn btn-sm py-0 px-1 btn-guardar-salida {% if s.fecha_salida_cargada %}btn-danger{% else %}btn-success{% endif %}"
                                         title="{% if s.fecha_salida_cargada %}Confirmado — podés editar y volver a guardar{% else %}Guardar / confirmar día y hora{% endif %}"
                                         data-confirmado="{% if s.fecha_salida_cargada %}1{% else %}0{% endif %}">
-                                    <i class="fas fa-lock"></i>
+                                    <i class="fas {% if s.fecha_salida_cargada %}fa-lock{% else %}fa-save{% endif %}"></i>
                                 </button>
                                 {% endif %}
                             </td>
@@ -219,7 +220,7 @@
                         {% for a in agenda_salidas %}
                         <tr data-agenda-id="{{ a.contrato_id }}"
                             data-fecha="{{ a.fecha_salida_iso }}"
-                            data-hora="{{ a.hora }}">
+                            data-hora="{% if a.hora and a.hora != '—' %}{{ a.hora }}{% endif %}">
                             <td>{{ a.dia }}</td>
                             <td>{{ a.fecha_salida|date:"d/m/Y" }}</td>
                             <td>{% if a.hora %}{{ a.hora }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
@@ -317,6 +318,8 @@ function imprimirListadoSalidas(modo) {
     var DIAS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
 
     function csrfToken() {
+        var inp = document.querySelector('[name=csrfmiddlewaretoken]');
+        if (inp && inp.value) return inp.value;
         var m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
         return m ? decodeURIComponent(m[1]) : '';
     }
@@ -429,6 +432,10 @@ function imprimirListadoSalidas(modo) {
             if (!btn) return;
             btn.disabled = false;
             btn.classList.remove('btn-secondary', 'btn-success', 'btn-danger', 'btn-outline-success');
+            var icon = btn.querySelector('i');
+            if (icon) {
+                icon.className = confirmado ? 'fas fa-lock' : 'fas fa-save';
+            }
             if (confirmado) {
                 btn.classList.add('btn-danger');
                 btn.setAttribute('data-confirmado', '1');
@@ -455,7 +462,18 @@ function imprimirListadoSalidas(modo) {
             },
             body: body.toString(),
             credentials: 'same-origin'
-        }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+        }).then(function (r) {
+            return r.text().then(function (t) {
+                var d;
+                try { d = JSON.parse(t); }
+                catch (e) {
+                    if (r.status === 403) throw new Error('CSRF/sesión inválida. Recargá la página e intentá de nuevo.');
+                    if (/login/i.test(t)) throw new Error('Sesión expirada. Volvé a iniciar sesión.');
+                    throw new Error('No se pudo guardar (respuesta inválida).');
+                }
+                return { ok: r.ok, d: d };
+            });
+        })
           .then(function (res) {
             if (!res.ok || !res.d.ok) {
                 alert((res.d && res.d.error) ? res.d.error : 'No se pudo guardar.');
@@ -474,16 +492,18 @@ function imprimirListadoSalidas(modo) {
             if (res.d.agenda) upsertAgenda(res.d.agenda);
             pintarCandado(!!res.d.confirmado);
           })
-          .catch(function () {
-            alert('Error de red al guardar.');
+          .catch(function (err) {
+            alert((err && err.message) ? err.message : 'Error de red al guardar.');
             pintarCandado(btn && btn.getAttribute('data-confirmado') === '1');
           });
     }
 
-    document.querySelectorAll('.salida-fecha').forEach(function (inp) {
+    document.querySelectorAll('.salida-fecha, .salida-hora').forEach(function (inp) {
         inp.addEventListener('change', function () {
             var tr = inp.closest('tr');
-            if (tr) actualizarDiaNombre(tr);
+            if (!tr) return;
+            if (inp.classList.contains('salida-fecha')) actualizarDiaNombre(tr);
+            guardarFila(tr);
         });
     });
 
