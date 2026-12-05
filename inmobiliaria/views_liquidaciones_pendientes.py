@@ -1,4 +1,4 @@
-"""Listado de liquidaciones en estado pendiente (ya creadas, aún no pagadas)."""
+"""Listado de liquidaciones en estado pendiente (creadas, aún no confirmadas/cerradas)."""
 import logging
 from calendar import monthrange
 from datetime import date, datetime
@@ -119,8 +119,8 @@ def _tipo_key_liq(liq):
 @login_required
 def liquidaciones_pendientes(request):
     """
-    Liquidaciones ya creadas a pagar al propietario (pendiente / cerrada).
-    No lista operaciones sin liquidación: eso confundía con altas de ayer.
+    Liquidaciones ya creadas en estado «pendiente» (aún no confirmadas).
+    Las «cerrada» se pagan desde el detalle / lista / caja, no acá.
     Orden: alfabético por propietario.
     """
     from inmobiliaria.liquidacion_operacion import enriquecer_info_operacion_liquidaciones
@@ -130,15 +130,15 @@ def liquidaciones_pendientes(request):
     q = (request.GET.get('q') or '').strip()
     tipo_filtro = (request.GET.get('tipo') or '').strip()
 
-    # «cerrada» también se puede pagar en caja (_pagar_liquidaciones_en_caja).
-    estados_a_pagar = ('pendiente', 'cerrada')
+    # Solo pendientes: las cerradas no deben figurar como «liq pendiente».
+    estados_a_pagar = ('pendiente',)
     qs = (
         LiquidacionPropietario.objects.filter(
             sucursal=sucursal,
             estado__in=estados_a_pagar,
         )
         .exclude(
-            estado__in=('pagada', 'oficina', 'procesada', 'cancelada'),
+            estado__in=('cerrada', 'pagada', 'oficina', 'procesada', 'cancelada'),
         )
         .select_related(
             'propietario',
