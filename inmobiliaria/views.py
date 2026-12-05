@@ -32061,6 +32061,45 @@ def _anotar_cuota_liquidada(acum, cid, monto):
         slot['monto'] += Decimal(str(monto))
 
 
+def _monto_anotar_desde_op_cuota(liq, op):
+    """
+    Monto a restar del saldo liquidable de una cuota.
+    Si vino de recibo y no hay monto en la op, usar el de la liquidación
+    (pago a cuenta) en vez de marcar la cuota completa.
+    """
+    monto = _monto_propietario_op_cuota(op)
+    if monto is not None:
+        return monto
+    if not op.get('movimiento_cobro_id'):
+        return None
+    try:
+        m = Decimal(str(getattr(liq, 'monto_propietario', None) or 0))
+    except Exception:
+        return None
+    return m if m > Decimal('0.05') else None
+
+
+def _anotar_cuotas_ids_op(liquidados, op):
+    """Anota cuotas_ids de una op tipo contrato; con un solo id y monto, no cierra de más."""
+    raw_ids = op.get('cuotas_ids') or op.get('cuota_ids')
+    if not raw_ids or not isinstance(raw_ids, list):
+        return
+    ids = []
+    for x in raw_ids:
+        try:
+            ids.append(int(x))
+        except (TypeError, ValueError):
+            continue
+    if not ids:
+        return
+    monto_op = _monto_propietario_op_cuota(op)
+    if monto_op is not None and len(ids) == 1:
+        _anotar_cuota_liquidada(liquidados, ids[0], monto_op)
+        return
+    for cid in ids:
+        _anotar_cuota_liquidada(liquidados, cid, None)
+
+
 def _cuotas_excluidas_por_liquidaciones_contrato(propiedad, excepto_liquidacion_id=None):
     """
     IDs de cuotas (ContratoAlquiler) ya imputadas en liquidaciones no canceladas.
@@ -32096,6 +32135,7 @@ def _cuotas_excluidas_por_liquidaciones_contrato(propiedad, excepto_liquidacion_
             'estado',
             'fecha_creacion',
             'fecha_procesamiento',
+            'monto_propietario',
         )
     )
     if excepto:
@@ -32108,14 +32148,13 @@ def _cuotas_excluidas_por_liquidaciones_contrato(propiedad, excepto_liquidacion_
                     continue
                 tlo = (op.get('tipo') or '').lower()
                 if tlo == 'contrato_cuota':
-                    _anotar_cuota_liquidada(liquidados, op.get('id'), _monto_propietario_op_cuota(op))
+                    _anotar_cuota_liquidada(
+                        liquidados, op.get('id'), _monto_anotar_desde_op_cuota(liq, op)
+                    )
                     continue
                 if tlo != 'contrato':
                     continue
-                raw_ids = op.get('cuotas_ids') or op.get('cuota_ids')
-                if raw_ids and isinstance(raw_ids, list):
-                    for x in raw_ids:
-                        _anotar_cuota_liquidada(liquidados, x, None)
+                _anotar_cuotas_ids_op(liquidados, op)
             continue
 
         # Solo cuotas explícitas en operaciones_incluidas.
@@ -32128,15 +32167,13 @@ def _cuotas_excluidas_por_liquidaciones_contrato(propiedad, excepto_liquidacion_
                 continue
             tlo = (op.get('tipo') or '').lower()
             if tlo == 'contrato_cuota':
-                _anotar_cuota_liquidada(liquidados, op.get('id'), _monto_propietario_op_cuota(op))
+                _anotar_cuota_liquidada(
+                    liquidados, op.get('id'), _monto_anotar_desde_op_cuota(liq, op)
+                )
                 continue
             if tlo != 'contrato':
                 continue
-            raw_ids = op.get('cuotas_ids') or op.get('cuota_ids')
-            if raw_ids and isinstance(raw_ids, list):
-                # Lista explícita de cuotas: quedan cubiertas (completas) por esta liquidación.
-                for x in raw_ids:
-                    _anotar_cuota_liquidada(liquidados, x, None)
+            _anotar_cuotas_ids_op(liquidados, op)
     tol = Decimal('0.05')
     totales = {}
     if liquidados:
@@ -32384,6 +32421,49 @@ def _datos_liquidacion_desde_movimiento_cobro(movimiento, sucursal):
     }
 
 
+def _importe_cobrado_cuota_para_liquidacion(cuota, sucursal, movimientos=None):
+    """Importe ya cobrado de la cuota (pagada = total; adelanto/caja = parcial)."""
+    if getattr(cuota, 'estado', None) in ('pagada', 'pagada_con_mora'):
+        return Decimal(str(cuota.monto_total or 0))
+    cred = Decimal(str(getattr(cuota, 'credito_aplicado', None) or 0))
+    if cred > Decimal('0.05'):
+        return cred.quantize(Decimal('0.01'))
+    contrato = getattr(cuota, 'contrato', None)
+    if not contrato:
+        return Decimal('0')
+    mapa = _mapa_importe_cobrado_cuotas_en_movimientos_caja(
+        contrato, [int(cuota.id)], sucursal, movimientos=movimientos
+    )
+    return Decimal(str(mapa.get(int(cuota.id), 0) or 0)).quantize(Decimal('0.01'))
+
+
+def _movimiento_cobro_liquidable_para_cuota(cuota, sucursal, movimientos=None):
+    """
+    Recibo de cobranza con saldo aún liquidable para esta cuota.
+    Si hubo pago a cuenta ya liquidado, el primer recibo suele estar cerrado:
+    preferimos el más reciente que todavía tenga importe a liquidar.
+    Si todos los recibos ya están liquidados, devuelve None (usar ?cuotas=).
+    """
+    from inmobiliaria.cuotas_imputacion import (
+        movimiento_recibo_principal_cuota,
+        movimientos_recibo_por_cuota,
+    )
+
+    recibos = list(getattr(cuota, 'recibos_cobro', None) or [])
+    if not recibos:
+        recibos = movimientos_recibo_por_cuota(cuota, movimientos or [])
+    cid = int(cuota.id)
+    # Más recientes primero (el saldo de un cobro parcial suele estar en el último).
+    for mov in reversed(recibos):
+        datos = _datos_liquidacion_desde_movimiento_cobro(mov, sucursal)
+        if datos.get('ok') and cid in set(int(x) for x in (datos.get('cuota_ids') or [])):
+            return int(mov.id)
+    if recibos:
+        return None
+    mid = movimiento_recibo_principal_cuota(cuota, movimientos)
+    return int(mid) if mid is not None else None
+
+
 def _mapa_importe_cobrado_cuotas_en_movimientos_caja(contrato, cuota_ids, sucursal, movimientos=None):
     """Una sola pasada de movimientos → importe cobrado por cuota (evita N+1)."""
     from inmobiliaria.cuotas_imputacion import (
@@ -32456,7 +32536,7 @@ def _importe_cobrado_cuota_en_movimientos_caja(contrato, cuota, sucursal, movimi
 def _cuotas_cobro_parcial_liquidable(contrato, cuotas_excluidas, sucursal, movimientos=None):
     """
     Cuotas aún pendientes/vencidas con cobro registrado (adelanto en plan o solo en caja)
-    que aún no entraron en una liquidación.
+    que aún no entraron en una liquidación (o con saldo si hubo pago a cuenta).
     """
     out = []
     if 'cuotas' in getattr(contrato, '_prefetched_objects_cache', {}):
@@ -32469,9 +32549,13 @@ def _cuotas_cobro_parcial_liquidable(contrato, cuotas_excluidas, sucursal, movim
         pendientes = list(
             contrato.cuotas.filter(estado__in=['pendiente', 'vencida']).order_by('numero_cuota')
         )
-    candidatas = [c for c in pendientes if c.id not in (cuotas_excluidas or ())]
-    if not candidatas:
+    if not pendientes:
         return out
+
+    liquidados = getattr(contrato.propiedad, '_cache_montos_liq_cuota_0', None) or {}
+    excl = set(cuotas_excluidas or ())
+    # Incluye también excluidas: si quedó cobrado > liquidado (pago a cuenta), hay saldo.
+    candidatas = list(pendientes)
 
     need_caja_ids = []
     for cuota in candidatas:
@@ -32493,6 +32577,14 @@ def _cuotas_cobro_parcial_liquidable(contrato, cuotas_excluidas, sucursal, movim
             continue
         if cuota.saldo_para_cobro() <= Decimal('0.05') and Decimal(str(cuota.monto_total or 0)) > 0:
             monto = Decimal(str(cuota.monto_total or 0))
+        slot = liquidados.get(int(cuota.id)) or {}
+        ya = Decimal(str(slot.get('monto') or 0))
+        if cuota.id in excl and (monto - ya) <= Decimal('0.05'):
+            continue
+        if ya > Decimal('0.05'):
+            monto = (monto - ya).quantize(Decimal('0.01'))
+            if monto <= Decimal('0.05'):
+                continue
         out.append((cuota, monto.quantize(Decimal('0.01'))))
     return out
 
@@ -32810,10 +32902,25 @@ def _cuotas_en_ventana_liquidacion(contrato, cuotas_excluidas, sucursal, ids_ya_
     liquidados = getattr(contrato.propiedad, '_cache_montos_liq_cuota_0', None) or {}
     tol = Decimal('0.05')
     for cuota in cuotas_iter:
-        if cuota.id in ids_excl:
-            continue
         slot = liquidados.get(cuota.id) or {}
         ya = Decimal(str(slot.get('monto') or 0))
+        if cuota.id in ids_excl:
+            # Ofrecer saldo solo si hubo liquidación a cuenta (ya>0) o la cuota
+            # sigue pendiente/vencida con cobro (no debió cerrarse completa).
+            if cuota.estado in ('pagada', 'pagada_con_mora'):
+                if ya <= tol:
+                    continue
+                cobrado = Decimal(str(cuota.monto_total or 0))
+            else:
+                cobrado = Decimal(str(parciales_map.get(cuota.id) or 0))
+                if cobrado <= tol:
+                    cred = Decimal(str(getattr(cuota, 'credito_aplicado', None) or 0))
+                    if cred > tol:
+                        cobrado = cred
+            saldo = (cobrado - ya).quantize(Decimal('0.01'))
+            if saldo > tol:
+                out.append((cuota, saldo, True, False))
+            continue
         if ya > tol:
             if cuota.estado in ('pagada', 'pagada_con_mora'):
                 cobrado = Decimal(str(cuota.monto_total or 0))

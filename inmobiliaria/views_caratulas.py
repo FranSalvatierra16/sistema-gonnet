@@ -2698,9 +2698,12 @@ def _enriquecer_cuotas_liquidacion(cuotas_list, contrato, sucursal, movimientos=
         cuota_ids_mismo_recibo,
         mapa_cuota_ids_por_movimiento,
         mapa_movimientos_recibo_por_cuota_id,
-        movimiento_recibo_principal_cuota,
     )
-    from inmobiliaria.views import _cuotas_excluidas_por_liquidaciones_contrato
+    from inmobiliaria.views import (
+        _cuotas_excluidas_por_liquidaciones_contrato,
+        _importe_cobrado_cuota_para_liquidacion,
+        _movimiento_cobro_liquidable_para_cuota,
+    )
     from decimal import Decimal
 
     # Asegura cache de montos liquidados (parcial vs completa).
@@ -2719,13 +2722,24 @@ def _enriquecer_cuotas_liquidacion(cuotas_list, contrato, sucursal, movimientos=
     grupos_liquidar: dict[tuple, int] = {}
     # Un solo mapa de recibo→cuotas (antes se reconstruía por cada cuota liquidable)
     mapa_mov = mapa_cuota_ids_por_movimiento(cuotas_list, movs) if movs else {}
+    tol = Decimal('0.05')
 
     for c in cuotas_list:
         liq = mapa_liq.get(c.id)
         slot = liquidados.get(int(c.id)) or {}
         ya_liq = Decimal(str(slot.get('monto') or 0))
         completa = int(c.id) in excluidas_completas
-        c.liq_parcial = bool(liq and ya_liq > Decimal('0.05') and not completa)
+        # Reabrir solo si hay saldo cobrado sin liquidar (pago a cuenta / 2º recibo).
+        # No tocar liquidaciones viejas marcadas completas sin monto (ya_liq=0, pagada).
+        if completa:
+            cobrado = _importe_cobrado_cuota_para_liquidacion(c, sucursal, movimientos=movs)
+            saldo_cobrado = cobrado - ya_liq
+            if saldo_cobrado > tol and (
+                ya_liq > tol or c.estado in ('pendiente', 'vencida')
+            ):
+                completa = False
+                liquidables = set(liquidables) | {int(c.id)}
+        c.liq_parcial = bool((liq or ya_liq > tol) and ya_liq > tol and not completa)
 
         if liq and completa:
             c.liq_estado = 'liquidada'
@@ -2739,11 +2753,11 @@ def _enriquecer_cuotas_liquidacion(cuotas_list, contrato, sucursal, movimientos=
             c.liq_es_grupo_recibo = False
             c.liq_grupo_recibo_etiqueta = ''
             c.liq_grupo_meses = ''
-        elif c.id in liquidables or (liq and not completa):
+        elif c.id in liquidables or (liq and not completa) or (ya_liq > tol and not completa):
             # Pendiente (o saldo a cuenta): liquidar desde el recibo de cobranza.
             c.es_anticipada_liquidable = c.estado in ('pendiente', 'vencida') and not getattr(
                 c, 'recibos_cobro', None
-            ) and ya_liq <= Decimal('0.05')
+            ) and ya_liq <= tol
             grupo_ids = cuota_ids_mismo_recibo(
                 c,
                 cuotas_list,
@@ -2777,7 +2791,7 @@ def _enriquecer_cuotas_liquidacion(cuotas_list, contrato, sucursal, movimientos=
                 reverse('inmobiliaria:detalle_liquidacion', args=[liq.id]) if liq else None
             )
             c.liquidacion_bloqueo_id = None
-            mid = movimiento_recibo_principal_cuota(c, movs)
+            mid = _movimiento_cobro_liquidable_para_cuota(c, sucursal, movimientos=movs)
             if mid:
                 c.url_liquidar = (
                     reverse('inmobiliaria:crear_liquidacion_contrato', args=[contrato.id])
