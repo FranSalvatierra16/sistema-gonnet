@@ -30859,15 +30859,14 @@ def lista_liquidaciones(request):
     from django.db.models import Sum
     from inmobiliaria.liquidacion_operacion import enriquecer_info_operacion_liquidaciones
 
+    # La reparación masiva es cara: solo al pedirla con el botón «Reparar pagos caja».
     forzar_reparar = (request.GET.get('reparar_pagos_caja') or '').strip() == '1'
-    try:
-        stats = _reparar_liquidaciones_cerradas_ya_pagadas(
-            getattr(request.user, 'sucursal_id', None) or getattr(request.user, 'sucursal', None)
-        )
-        if forzar_reparar or (
-            isinstance(stats, dict)
-            and (stats.get('marcadas_pagada') or stats.get('marcadas_cerrada') or stats.get('vinculos'))
-        ):
+    if forzar_reparar:
+        try:
+            stats = _reparar_liquidaciones_cerradas_ya_pagadas(
+                getattr(request.user, 'sucursal_id', None)
+                or getattr(request.user, 'sucursal', None)
+            )
             if isinstance(stats, dict):
                 messages.info(
                     request,
@@ -30877,9 +30876,8 @@ def lista_liquidaciones(request):
                     f"{stats.get('marcadas_pagada', 0)} → pagada, "
                     f"{stats.get('marcadas_cerrada', 0)} → cerrada.",
                 )
-    except Exception as exc:
-        logger.exception('No se pudieron reparar liquidaciones cerradas ya pagadas')
-        if forzar_reparar:
+        except Exception as exc:
+            logger.exception('No se pudieron reparar liquidaciones cerradas ya pagadas')
             messages.error(request, f'Error al reparar pagos de caja: {exc}')
 
     liquidaciones = LiquidacionPropietario.objects.filter(

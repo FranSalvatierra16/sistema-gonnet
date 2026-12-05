@@ -120,28 +120,21 @@ def _tipo_key_liq(liq):
 def liquidaciones_pendientes(request):
     """
     Liquidaciones a pagar: «pendiente» y «cerrada» sin cobro completo.
-    Las ya pagadas por caja se reparan a «pagada» y no figuran acá.
     Orden: alfabético por propietario.
     """
+    from django.db.models import DecimalField, Sum, Value
+    from django.db.models.functions import Coalesce
     from inmobiliaria.liquidacion_operacion import enriquecer_info_operacion_liquidaciones
-    from inmobiliaria.views import (
-        _pago_cubre_monto_liquidacion,
-        _reparar_liquidaciones_cerradas_ya_pagadas,
-        _suma_pagos_reales_liquidacion,
-    )
 
     sucursal = request.user.sucursal
-    # Las ya cobradas por caja pasan a pagada y se vinculan (no deben quedar cerradas).
-    try:
-        _reparar_liquidaciones_cerradas_ya_pagadas(sucursal)
-    except Exception:
-        pass
     desde, hasta = _rango_request(request)
     q = (request.GET.get('q') or '').strip()
     tipo_filtro = (request.GET.get('tipo') or '').strip()
 
     # Pendientes + cerradas aún no cobradas (pagadas/oficina/canceladas fuera).
+    # Sin reparación masiva acá: esa corre solo con el botón en el listado general.
     estados_a_pagar = ('pendiente', 'cerrada')
+    zero = Value(Decimal('0'), output_field=DecimalField(max_digits=14, decimal_places=2))
     qs = (
         LiquidacionPropietario.objects.filter(
             sucursal=sucursal,
@@ -149,6 +142,9 @@ def liquidaciones_pendientes(request):
         )
         .exclude(
             estado__in=('pagada', 'oficina', 'procesada', 'cancelada'),
+        )
+        .annotate(
+            pagado_reg=Coalesce(Sum('pagos__monto'), zero),
         )
         .select_related(
             'propietario',
@@ -185,11 +181,14 @@ def liquidaciones_pendientes(request):
         if estado_norm not in estados_a_pagar:
             continue
 
-        # Cerrada ya cubierta por pagos reales → no listar (aunque no haya pasado a pagada).
+        # Cerrada ya cubierta por pagos registrados → no listar.
         if estado_norm == 'cerrada':
             monto_liq = _decimal(liq.monto_a_pagar)
-            pagado = _suma_pagos_reales_liquidacion(liq)
-            if _pago_cubre_monto_liquidacion(pagado, monto_liq):
+            pagado = _decimal(getattr(liq, 'pagado_reg', 0))
+            if monto_liq <= Decimal('0.01'):
+                if pagado > Decimal('0.01'):
+                    continue
+            elif pagado + Decimal('0.02') >= monto_liq or pagado >= (monto_liq * Decimal('0.98')):
                 continue
 
         ok, fi, ff = _pasa_filtro_periodo(liq, desde, hasta)
