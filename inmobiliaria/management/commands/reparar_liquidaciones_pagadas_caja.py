@@ -90,7 +90,7 @@ class Command(BaseCommand):
             self.stdout.write(self.style.WARNING('Dry-run: no se guardó nada.'))
             return
 
-        n = _reparar_liquidaciones_cerradas_ya_pagadas(sucursal_id)
+        stats = _reparar_liquidaciones_cerradas_ya_pagadas(sucursal_id)
         self.stdout.write(self.style.SUCCESS(
-            f'Reparación aplicada. Cambios≈{n}. {timezone.now().isoformat()}'
+            f'Reparación aplicada: {stats}. {timezone.now().isoformat()}'
         ))

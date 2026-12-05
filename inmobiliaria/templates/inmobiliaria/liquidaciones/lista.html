@@ -22,6 +22,11 @@
                 <a href="{% url 'inmobiliaria:reporte_asegurado_liquidaciones' %}" class="btn btn-outline-primary">
                     <i class="fas fa-chart-line me-2"></i>Asegurado vs liquidaciones
                 </a>
+                <a href="{% url 'inmobiliaria:lista_liquidaciones' %}?reparar_pagos_caja=1"
+                   class="btn btn-outline-danger"
+                   onclick="return confirm('¿Vincular todos los egresos de caja concepto 1 (Pago liquidación #N) y actualizar estados?');">
+                    <i class="fas fa-link me-2"></i>Reparar pagos caja
+                </a>
                 </div>
                 <div class="d-flex gap-3">
                     <div class="alert alert-warning mb-0">
