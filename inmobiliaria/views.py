@@ -13106,19 +13106,35 @@ def alquileres_24_meses(request):
     return render(request, 'inmobiliaria/propiedades/alquileres_24_meses.html', context)
 
 @login_required
+def _desactivar_alquileres_invierno_vencidos():
+    """Apaga invierno cuando pasó la fecha fin (así no siguen listados el año siguiente)."""
+    hoy = timezone.localdate()
+    return AlquilerInvierno.objects.filter(
+        disponible=True,
+        fecha_fin__lt=hoy,
+    ).update(disponible=False)
+
+
 def alquileres_invierno(request):
     # Por defecto: propiedades de la sucursal del usuario. Con ver_todas=1: Colón y Corrientes juntas.
     from django.db.models import Q, F, Value
     from django.db.models.functions import Coalesce
+
+    _desactivar_alquileres_invierno_vencidos()
 
     estado = request.GET.get('estado', '')
     busqueda = request.GET.get('busqueda', '')
     filtro_ambientes = request.GET.get('ambientes', '')
     filtro_precio_max = request.GET.get('precio_max', '')
     ver_todas = request.GET.get('ver_todas') == '1'
+    hoy = timezone.localdate()
 
     q_sucursales_colon_corrientes = Q(sucursal__nombre__icontains='colon') | Q(sucursal__nombre__icontains='corrientes')
-    propiedades_invierno = Propiedad.objects.filter(info_invierno__disponible=True)
+    # Solo temporada vigente: disponible y (sin fecha fin legacy o fecha fin >= hoy).
+    q_periodo_vigente = Q(info_invierno__fecha_fin__isnull=True) | Q(info_invierno__fecha_fin__gte=hoy)
+    propiedades_invierno = Propiedad.objects.filter(
+        info_invierno__disponible=True,
+    ).filter(q_periodo_vigente)
     if ver_todas:
         propiedades_invierno = propiedades_invierno.filter(q_sucursales_colon_corrientes)
     else:
@@ -13158,7 +13174,9 @@ def alquileres_invierno(request):
             pass
 
     # Totales Disponibles / Reservados (mismo ámbito y filtros, sin filtrar por estado)
-    base_para_totales = Propiedad.objects.filter(info_invierno__disponible=True)
+    base_para_totales = Propiedad.objects.filter(
+        info_invierno__disponible=True,
+    ).filter(q_periodo_vigente)
     if ver_todas:
         base_para_totales = base_para_totales.filter(q_sucursales_colon_corrientes)
     else:
@@ -13220,10 +13238,13 @@ def alquileres_invierno(request):
 @login_required
 def invierno_disponibilidad_masiva(request):
     """
-    Disponibilidad masiva para Alquileres Invierno: lista solo propiedades de la sucursal actual
-    para activarlas. Al activar, se puede elegir rango de fechas (desde/hasta) que se aplica a todas.
+    Disponibilidad masiva para Alquileres Invierno: lista todas las propiedades de la sucursal
+    (incluidas las de temporadas vencidas) para activarlas o renovar el período.
+    Al activar se exige desde/hasta; al vencer la fecha fin dejan de listarse.
     """
     sucursal = request.user.sucursal
+    hoy = timezone.localdate()
+    _desactivar_alquileres_invierno_vencidos()
 
     if request.method == 'POST':
         propiedad_ids = request.POST.getlist('propiedades[]')
@@ -13271,7 +13292,9 @@ def invierno_disponibilidad_masiva(request):
                 propiedad.save(update_fields=['habilitar_invierno'])
                 info_invierno, created = AlquilerInvierno.objects.get_or_create(propiedad=propiedad)
                 info_invierno.disponible = True
-                info_invierno.estado = 'disponible'
+                # Si estaba reservado/ocupado y renuevan período, no pisar estado comercial.
+                if (info_invierno.estado or '') not in ('reservado', 'ocupado'):
+                    info_invierno.estado = 'disponible'
                 info_invierno.fecha_inicio = fecha_inicio
                 info_invierno.fecha_fin = fecha_fin
                 info_invierno.save()
@@ -13310,11 +13333,9 @@ def invierno_disponibilidad_masiva(request):
             'detalles': respuesta
         })
 
-    # Listar solo propiedades de la sucursal que aún no están activadas para invierno
+    # Todas las de la sucursal: las vencidas/inactivas para cargar, las vigentes para renovar fechas.
     propiedades = Propiedad.objects.filter(
         sucursal=sucursal
-    ).exclude(
-        info_invierno__disponible=True
     ).select_related('propietario', 'sucursal', 'info_invierno').order_by(
         Lower('propietario__apellido'), Lower('propietario__nombre'), 'direccion', 'id'
     )
@@ -13322,6 +13343,7 @@ def invierno_disponibilidad_masiva(request):
     return render(request, 'inmobiliaria/propiedades/invierno_disponibilidad_masiva.html', {
         'propiedades': propiedades,
         'sucursal': sucursal,
+        'hoy': hoy,
     })
 
 

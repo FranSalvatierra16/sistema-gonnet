@@ -346,9 +346,15 @@ def buscar_invierno_portal(
     limite=200,
 ):
     """Mismo criterio que alquileres invierno internos (disponibles) + publicar_web."""
+    from django.db.models import Q
+    from django.utils import timezone
+
+    hoy = timezone.localdate()
     qs = qs_propiedades_portal().filter(
         info_invierno__disponible=True,
         info_invierno__estado='disponible',
+    ).filter(
+        Q(info_invierno__fecha_fin__isnull=True) | Q(info_invierno__fecha_fin__gte=hoy)
     )
     qs = _aplicar_filtros_atributos(
         qs,

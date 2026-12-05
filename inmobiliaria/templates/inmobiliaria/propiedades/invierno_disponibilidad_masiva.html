@@ -12,16 +12,17 @@
         </ol>
     </nav>
     <h2 class="mb-4"><i class="fas fa-snowflake me-2"></i>Disponibilidad masiva (Alquileres Invierno)</h2>
-    <p class="text-muted">Se listan solo las propiedades de <strong>su sucursal actual</strong> para activarlas. Elegí el rango de fechas (desde/hasta) y las propiedades a habilitar; al activar se les carga el mismo período a todas.</p>
+    <p class="text-muted mb-1">Se listan <strong>todas</strong> las propiedades de <strong>su sucursal</strong> (también las de temporadas vencidas). Elegí <strong>Desde</strong> y <strong>Hasta</strong> y las unidades a habilitar; el mismo período se aplica a todas.</p>
+    <p class="text-muted small">Al pasar la fecha <strong>Hasta</strong>, dejan de aparecer en Alquileres Invierno hasta que vuelvas a cargar disponibilidad.</p>
 
     <div class="row mb-3 align-items-end">
         <div class="col-md-3">
-            <label for="fecha_inicio" class="form-label">Desde fecha</label>
-            <input type="date" id="fecha_inicio" class="form-control" name="fecha_inicio">
+            <label for="fecha_inicio" class="form-label">Desde fecha <span class="text-danger">*</span></label>
+            <input type="date" id="fecha_inicio" class="form-control" name="fecha_inicio" required>
         </div>
         <div class="col-md-3">
-            <label for="fecha_fin" class="form-label">Hasta fecha</label>
-            <input type="date" id="fecha_fin" class="form-control" name="fecha_fin">
+            <label for="fecha_fin" class="form-label">Hasta fecha <span class="text-danger">*</span></label>
+            <input type="date" id="fecha_fin" class="form-control" name="fecha_fin" required>
         </div>
         <div class="col-md-3">
             <label class="form-label d-block">&nbsp;</label>
@@ -48,12 +49,14 @@
                     <th>Piso</th>
                     <th>Dpto</th>
                     <th>Ambientes</th>
+                    <th>Estado</th>
                     <th>Precio invierno</th>
                     <th>Propietario</th>
                 </tr>
             </thead>
             <tbody>
                 {% for propiedad in propiedades %}
+                {% with info=propiedad.info_invierno %}
                 <tr>
                     <td>
                         <input type="checkbox" class="propiedad-checkbox" value="{{ propiedad.id }}">
@@ -63,12 +66,24 @@
                     <td>{{ propiedad.piso|default:"-" }}</td>
                     <td>{{ propiedad.departamento|default:"-" }}</td>
                     <td>{{ propiedad.ambientes }}</td>
-                    <td>{% if propiedad.info_invierno and propiedad.info_invierno.precio_mensual %}$ {{ propiedad.info_invierno.precio_mensual }}{% else %}-{% endif %}</td>
+                    <td>
+                        {% if info and info.disponible and info.fecha_fin and info.fecha_fin >= hoy %}
+                            <span class="badge bg-success" title="{{ info.fecha_inicio|date:'d/m/Y' }} – {{ info.fecha_fin|date:'d/m/Y' }}">Activa</span>
+                        {% elif info and info.disponible and not info.fecha_fin %}
+                            <span class="badge bg-warning text-dark">Activa (sin fecha fin)</span>
+                        {% elif info and info.fecha_fin and info.fecha_fin < hoy %}
+                            <span class="badge bg-secondary" title="Venció {{ info.fecha_fin|date:'d/m/Y' }}">Vencida</span>
+                        {% else %}
+                            <span class="badge bg-light text-dark border">Sin activar</span>
+                        {% endif %}
+                    </td>
+                    <td>{% if info and info.precio_mensual %}$ {{ info.precio_mensual }}{% else %}-{% endif %}</td>
                     <td>{{ propiedad.propietario.apellido }}, {{ propiedad.propietario.nombre }}</td>
                 </tr>
+                {% endwith %}
                 {% empty %}
                 <tr>
-                    <td colspan="8" class="text-center text-muted">No hay propiedades en su sucursal para listar.</td>
+                    <td colspan="9" class="text-center text-muted">No hay propiedades en su sucursal para listar.</td>
                 </tr>
                 {% endfor %}
             </tbody>
