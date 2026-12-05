@@ -88,13 +88,24 @@
                     </div>
                     <div class="card-body p-0 table-responsive">
                         <table class="table table-sm mb-0 small">
-                            <thead><tr><th>Mes</th><th>Vencimiento</th><th>Monto</th><th>Cobro</th><th>Liquidación</th><th class="text-end">Acciones</th></tr></thead>
+                            <thead><tr><th>Mes</th><th>Vencimiento</th><th>Monto</th><th class="text-end">Saldo</th><th>Cobro</th><th>Liquidación</th><th class="text-end">Acciones</th></tr></thead>
                             <tbody>
                                 {% for c in cuotas %}
                                 <tr>
                                     <td class="text-nowrap">{{ c.numero_cuota }}/{{ contrato.duracion_meses }}</td>
                                     <td>{{ c.fecha_vencimiento|date:"d/m/Y" }}</td>
                                     <td>{{ c.monto_total|format_importe_moneda:contrato.moneda }}</td>
+                                    <td class="text-end text-nowrap" title="{% if c.cobrado_mensual %}Cobrado: {{ c.cobrado_mensual|format_importe_moneda:contrato.moneda }}{% endif %}">
+                                        {% if c.estado == 'pagada' or c.estado == 'pagada_con_mora' %}
+                                        <span class="text-muted">$ 0,00</span>
+                                        {% elif c.saldo_mensual is not None and c.saldo_mensual > 0 %}
+                                        <span class="text-danger fw-semibold">{{ c.saldo_mensual|format_importe_moneda:contrato.moneda }}</span>
+                                        {% elif c.saldo_mensual is not None %}
+                                        <span class="text-muted">$ 0,00</span>
+                                        {% else %}
+                                        <span class="text-muted">—</span>
+                                        {% endif %}
+                                    </td>
                                     <td>{% if c.tiene_adelanto_abonado %}Adelanto{% else %}{{ c.get_estado_display }}{% endif %}</td>
                                     <td class="text-nowrap">
                                         {% if c.liq_estado == 'liquidada' %}

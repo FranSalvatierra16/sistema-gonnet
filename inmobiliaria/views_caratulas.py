@@ -2702,6 +2702,7 @@ def _enriquecer_cuotas_liquidacion(cuotas_list, contrato, sucursal, movimientos=
     from inmobiliaria.views import (
         _cuotas_excluidas_por_liquidaciones_contrato,
         _importe_cobrado_cuota_para_liquidacion,
+        _mapa_importe_cobrado_cuotas_en_movimientos_caja,
         _movimiento_cobro_liquidable_para_cuota,
     )
     from decimal import Decimal
@@ -2718,6 +2719,16 @@ def _enriquecer_cuotas_liquidacion(cuotas_list, contrato, sucursal, movimientos=
         for c in cuotas_list:
             c.recibos_cobro = recibos_map.get(int(c.id), [])
 
+    # Cobrado en caja por cuota (una sola pasada) → saldo mensual a cobrar.
+    ids_impagas = [
+        int(c.id) for c in cuotas_list if (c.estado or '') in ('pendiente', 'vencida')
+    ]
+    mapa_cobrado_caja = {}
+    if ids_impagas:
+        mapa_cobrado_caja = _mapa_importe_cobrado_cuotas_en_movimientos_caja(
+            contrato, ids_impagas, sucursal, movimientos=movs
+        )
+
     cuotas_by_id = {int(c.id): c for c in cuotas_list}
     grupos_liquidar: dict[tuple, int] = {}
     # Un solo mapa de recibo→cuotas (antes se reconstruía por cada cuota liquidable)
@@ -2725,6 +2736,19 @@ def _enriquecer_cuotas_liquidacion(cuotas_list, contrato, sucursal, movimientos=
     tol = Decimal('0.05')
 
     for c in cuotas_list:
+        tot_cuota = Decimal(str(c.monto_total or 0)).quantize(Decimal('0.01'))
+        if (c.estado or '') in ('pagada', 'pagada_con_mora'):
+            c.cobrado_mensual = tot_cuota
+            c.saldo_mensual = Decimal('0.00')
+        else:
+            cred = Decimal(str(getattr(c, 'credito_aplicado', None) or 0))
+            caja = Decimal(str(mapa_cobrado_caja.get(int(c.id), 0) or 0))
+            cobrado = max(cred, caja)
+            if cobrado > tot_cuota:
+                cobrado = tot_cuota
+            c.cobrado_mensual = cobrado.quantize(Decimal('0.01'))
+            c.saldo_mensual = max(Decimal('0.00'), (tot_cuota - cobrado).quantize(Decimal('0.01')))
+
         liq = mapa_liq.get(c.id)
         slot = liquidados.get(int(c.id)) or {}
         ya_liq = Decimal(str(slot.get('monto') or 0))
