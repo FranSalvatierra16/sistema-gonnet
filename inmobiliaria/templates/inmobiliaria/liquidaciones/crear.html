@@ -1346,11 +1346,24 @@ document.addEventListener('DOMContentLoaded', function() {
             || (extraCarga.montoTotal && String(extraCarga.montoTotal).trim() !== '')
         );
         if (hayMontosGuardados) {
-            // No recalcular inmobiliaria ni pisar propietario/cochera de carátula o bootstrap.
+            // No recalcular inmobiliaria ni pisar propietario/cochera/fondo de carátula.
             actualizarResumenLiquidacion({ preservarMontoProp: true });
+            // Reaplicar oficina del bootstrap por si algún listener los dejó en 0.
+            if (extraCarga) {
+                if (extraCarga.montoInmobiliaria != null && String(extraCarga.montoInmobiliaria).trim() !== '') {
+                    montoInmobiliaria.value = fmtMontoCampoLiq(parseNumeroEsAR(extraCarga.montoInmobiliaria));
+                }
+                if (montoCochera && extraCarga.montoCochera != null && String(extraCarga.montoCochera).trim() !== '') {
+                    montoCochera.value = fmtMontoCampoLiq(parseNumeroEsAR(extraCarga.montoCochera));
+                }
+                if (montoFondoMantenimiento && extraCarga.montoFondo != null && String(extraCarga.montoFondo).trim() !== '') {
+                    montoFondoMantenimiento.value = fmtMontoCampoLiq(parseNumeroEsAR(extraCarga.montoFondo));
+                }
+            }
             if (typeof actualizarResumenDivision === 'function') {
                 try { actualizarResumenDivision(); } catch (e) { /* noop */ }
             }
+            recalcularMontoFinalDesdeCampos();
         } else {
             calcularMontosSeleccionados();
         }

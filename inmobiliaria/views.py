@@ -36713,16 +36713,44 @@ def editar_liquidacion(request, liquidacion_id):
             liquidacion.cotizacion_dolar = cotizacion_dolar
             liquidacion.monto_total_operacion = monto_total
             liquidacion.monto_propietario = monto_propietario
-            liquidacion.monto_inmobiliaria = monto_inmobiliaria
-            liquidacion.monto_cochera = monto_cochera
-            liquidacion.monto_fondo_mantenimiento = monto_fondo_mantenimiento
-            liquidacion.comision_locador = comision_locador
-            liquidacion.comision_locatario = comision_locatario
+            # Oficina (inmo/cochera/fondo) solo en la parte 1 del plan dividido.
+            parte_n_guardar = int(parte_esta_n or 1)
+            if dividir_operacion and parte_n_guardar > 1:
+                liquidacion.monto_inmobiliaria = Decimal('0')
+                liquidacion.monto_cochera = Decimal('0')
+                liquidacion.monto_fondo_mantenimiento = Decimal('0')
+                liquidacion.comision_locador = Decimal('0')
+                liquidacion.comision_locatario = Decimal('0')
+            else:
+                liquidacion.monto_inmobiliaria = monto_inmobiliaria
+                liquidacion.monto_cochera = monto_cochera
+                liquidacion.monto_fondo_mantenimiento = monto_fondo_mantenimiento
+                liquidacion.comision_locador = comision_locador
+                liquidacion.comision_locatario = comision_locatario
             liquidacion.fecha_desde = fd_liq
             liquidacion.fecha_hasta = fh_liq
             liquidacion.observaciones = observaciones
             liquidacion.operaciones_incluidas = operaciones_incluidas
             liquidacion.save()
+
+            # Si editamos una parte > 1, volcar oficina del form a la hermana parte 1.
+            if dividir_operacion and parte_n_guardar > 1 and partes_division:
+                liq_p1 = _mapa_liquidaciones_por_parte_division(liquidacion).get(1)
+                if liq_p1 and liq_p1.pk != liquidacion.pk:
+                    liq_p1.monto_inmobiliaria = monto_inmobiliaria
+                    liq_p1.monto_cochera = monto_cochera
+                    liq_p1.monto_fondo_mantenimiento = monto_fondo_mantenimiento
+                    liq_p1.comision_locador = comision_locador
+                    liq_p1.comision_locatario = comision_locatario
+                    liq_p1.save(
+                        update_fields=[
+                            'monto_inmobiliaria',
+                            'monto_cochera',
+                            'monto_fondo_mantenimiento',
+                            'comision_locador',
+                            'comision_locatario',
+                        ]
+                    )
 
             # Re-vincular gastos: soltar los actuales y asociar los tildados
             for g in liquidacion.gastos.all():
@@ -36813,19 +36841,28 @@ def editar_liquidacion(request, liquidacion_id):
         except Exception:
             pass
 
-    # Inmobiliaria / cochera / fondo: preferir carátula de la reserva en la parte
-    # principal (así no se pierden p.ej. 800 inmo + 400 cochera al editar).
+    # Inmobiliaria / cochera / fondo: siempre alinear con la carátula de la reserva
+    # (ej. 800.000 inmo + 400.000 fondo). En partes > 1 al guardar se vuelven a 0
+    # en esa hermana y se aplican en la parte 1.
     monto_inm_form = Decimal(str(liquidacion.monto_inmobiliaria or 0))
     monto_coch_form = Decimal(str(liquidacion.monto_cochera or 0))
     monto_fondo_form = Decimal(str(liquidacion.monto_fondo_mantenimiento or 0))
-    es_parte_secundaria = False
-    if division_bootstrap:
-        try:
-            es_parte_secundaria = int(division_bootstrap.get('parteCreada') or 1) > 1
-        except (TypeError, ValueError):
-            es_parte_secundaria = False
     reserva_edit = liquidacion.reserva
-    if reserva_edit and not es_parte_secundaria:
+    if not reserva_edit:
+        for _op in liquidacion.operaciones_incluidas or []:
+            if not isinstance(_op, dict):
+                continue
+            if (_op.get('tipo') or '').lower() != 'reserva':
+                continue
+            try:
+                from inmobiliaria.models import Reserva as _ReservaEdit
+
+                reserva_edit = _ReservaEdit.objects.filter(pk=int(_op['id'])).first()
+            except (TypeError, ValueError, KeyError):
+                reserva_edit = None
+            if reserva_edit:
+                break
+    if reserva_edit:
         if reserva_edit.liq_monto_inmobiliaria is not None:
             monto_inm_form = Decimal(str(reserva_edit.liq_monto_inmobiliaria)).quantize(
                 Decimal('0.01')
@@ -36835,9 +36872,12 @@ def editar_liquidacion(request, liquidacion_id):
             if hasattr(reserva_edit, 'cochera_oficina_total_liquidacion')
             else Decimal(str(reserva_edit.liq_monto_cochera or 0))
         )
-        if coch_car > Decimal('0.01') or reserva_edit.liq_monto_cochera is not None:
-            monto_coch_form = coch_car.quantize(Decimal('0.01'))
+        monto_coch_form = coch_car.quantize(Decimal('0.01'))
         if reserva_edit.liq_monto_fondo is not None:
+            monto_fondo_form = Decimal(str(reserva_edit.liq_monto_fondo or 0)).quantize(
+                Decimal('0.01')
+            )
+        elif monto_fondo_form <= Decimal('0.01'):
             monto_fondo_form = Decimal(str(reserva_edit.liq_monto_fondo or 0)).quantize(
                 Decimal('0.01')
             )

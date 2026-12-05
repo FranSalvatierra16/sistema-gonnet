@@ -1615,14 +1615,27 @@ def _sincronizar_montos_caratula_a_liquidaciones_reserva(
     hay_division = any(_liquidacion_tiene_division(liq) for liq in liqs)
     # Varias liquidaciones o pago dividido: no sobrescribir la parte del propietario.
     if hay_division or len(liqs) > 1:
-        principal = next(
-            (
-                liq
-                for liq in liqs
-                if Decimal(str(getattr(liq, 'monto_inmobiliaria', None) or 0)) > 0
-            ),
-            liqs[0],
-        )
+        from inmobiliaria.liquidacion_operacion import _parte_creada_division
+
+        def _es_parte_1(liq):
+            parte = _parte_creada_division(liq)
+            if not parte:
+                return Decimal(str(getattr(liq, 'monto_inmobiliaria', None) or 0)) > 0
+            try:
+                return int(parte.get('numero') or 0) == 1
+            except (TypeError, ValueError):
+                return False
+
+        principal = next((liq for liq in liqs if _es_parte_1(liq)), None)
+        if principal is None:
+            principal = next(
+                (
+                    liq
+                    for liq in liqs
+                    if Decimal(str(getattr(liq, 'monto_inmobiliaria', None) or 0)) > 0
+                ),
+                liqs[0],
+            )
         update_fields = []
         if monto_total is not None:
             principal.monto_total_operacion = monto_total
