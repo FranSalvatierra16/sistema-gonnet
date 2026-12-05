@@ -1,21 +1,22 @@
 """
 Pasa a estado «pagada» las liquidaciones «cerrada» que ya tienen pagos
-(o egreso de caja vinculado) que cubren el monto.
+o egreso de caja (vinculado o buscado por número LQ / concepto).
 
 Uso:
   python manage.py reparar_liquidaciones_pagadas_caja --dry-run
   python manage.py reparar_liquidaciones_pagadas_caja
+  python manage.py reparar_liquidaciones_pagadas_caja --id 1815
   python manage.py reparar_liquidaciones_pagadas_caja --sucursal 1
 """
 from decimal import Decimal
 
 from django.core.management.base import BaseCommand
-from django.db.models import F, Sum
+from django.db.models import F, Sum, Value
+from django.db.models import DecimalField
 from django.db.models.functions import Coalesce
-from django.utils import timezone
 
 from inmobiliaria.models import LiquidacionPropietario
-from inmobiliaria.models.liquidacion import PagoLiquidacion
+from inmobiliaria.views import _asegurar_liquidacion_pagada_si_corresponde
 
 
 class Command(BaseCommand):
@@ -23,69 +24,64 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--sucursal', type=int, default=None, help='ID de sucursal (opcional)')
+        parser.add_argument('--id', type=int, default=None, help='Reparar solo esta liquidación')
         parser.add_argument('--dry-run', action='store_true', help='Solo mostrar, no guardar')
 
     def handle(self, *args, **options):
         dry_run = options['dry_run']
         sucursal_id = options.get('sucursal')
+        liq_id = options.get('id')
 
         qs = LiquidacionPropietario.objects.filter(estado='cerrada').select_related(
             'movimiento_caja', 'propietario', 'propiedad'
         )
         if sucursal_id:
             qs = qs.filter(sucursal_id=sucursal_id)
+        if liq_id:
+            qs = qs.filter(id=liq_id)
 
-        # 1) Con filas de pago que cubren el monto
+        zero = Value(Decimal('0'), output_field=DecimalField(max_digits=14, decimal_places=2))
+        tol = Value(Decimal('0.02'), output_field=DecimalField(max_digits=14, decimal_places=2))
+
         con_pagos = (
-            qs.annotate(pagado=Coalesce(Sum('pagos__monto'), Decimal('0')))
+            qs.annotate(
+                pagado=Coalesce(Sum('pagos__monto'), zero),
+                monto=Coalesce(F('monto_a_pagar'), zero),
+            )
             .filter(pagado__gt=0)
-            .filter(pagado__gte=F('monto_a_pagar') - Decimal('0.02'))
+            .filter(pagado__gte=F('monto') - tol)
         )
         ids_pagos = list(con_pagos.values_list('id', flat=True))
         self.stdout.write(f'Cerradas con pagos suficientes: {len(ids_pagos)}')
 
-        # 2) Sin pagos pero con egreso vinculado
-        sin_pagos = qs.filter(pagos__isnull=True, movimiento_caja_id__isnull=False).distinct()
-        ids_mov = []
+        # Sin pagos: buscar egreso LQ / concepto y vincular.
+        sin_pagos = list(
+            qs.annotate(pagado=Coalesce(Sum('pagos__monto'), zero))
+            .filter(pagado=0)
+            .order_by('-id')[:500]
+        )
+        vinculadas = 0
         for liq in sin_pagos:
-            mov = liq.movimiento_caja
-            if not mov:
-                continue
-            total_mov = (
-                Decimal(str(mov.monto_efectivo or 0))
-                + Decimal(str(mov.monto_cheque or 0))
-                + Decimal(str(mov.monto_tarjeta or 0))
-                + Decimal(str(mov.monto_deposito or 0))
-            ).quantize(Decimal('0.01'))
-            if total_mov <= Decimal('0.01'):
-                total_mov = Decimal(str(mov.monto_dolares or 0)).quantize(Decimal('0.01'))
-            monto = Decimal(str(liq.monto_a_pagar or 0)).quantize(Decimal('0.01'))
-            if total_mov <= Decimal('0.01'):
-                continue
-            if monto > Decimal('0.01') and total_mov + Decimal('0.02') < monto:
-                continue
-            ids_mov.append(liq.id)
             if dry_run:
-                self.stdout.write(
-                    f'  [dry-run] #{liq.id} → crear PagoLiquidacion + pagada '
-                    f'(egreso ${total_mov}, monto ${monto})'
-                )
+                from inmobiliaria.views import _buscar_egreso_pago_para_liquidacion, _monto_total_egreso_caja
+                mov = liq.movimiento_caja or _buscar_egreso_pago_para_liquidacion(liq)
+                if mov:
+                    total = _monto_total_egreso_caja(mov)
+                    self.stdout.write(
+                        f'  [dry-run] #{liq.id} → vincular mov #{mov.id} '
+                        f'(${total}) y marcar pagada'
+                    )
+                    vinculadas += 1
             else:
-                PagoLiquidacion.objects.create(
-                    liquidacion=liq,
-                    movimiento_caja=mov,
-                    monto=min(total_mov, monto) if monto > 0 else total_mov,
-                )
-                liq.estado = 'pagada'
-                if not liq.fecha_procesamiento:
-                    liq.fecha_procesamiento = timezone.now()
-                liq.save(update_fields=['estado', 'fecha_procesamiento'])
+                if _asegurar_liquidacion_pagada_si_corresponde(liq):
+                    vinculadas += 1
+                    self.stdout.write(f'  #{liq.id} → pagada (vinculada a caja)')
 
-        self.stdout.write(f'Cerradas con egreso sin PagoLiquidacion: {len(ids_mov)}')
+        self.stdout.write(f'Cerradas vinculadas/reparadas por egreso: {vinculadas}')
 
         if dry_run:
             for lid in ids_pagos[:50]:
-                self.stdout.write(f'  [dry-run] #{lid} → pagada')
+                self.stdout.write(f'  [dry-run] #{lid} → pagada (ya tenía pagos)')
             if len(ids_pagos) > 50:
                 self.stdout.write(f'  ... y {len(ids_pagos) - 50} más')
             self.stdout.write(self.style.WARNING('Dry-run: no se guardó nada.'))
@@ -95,5 +91,5 @@ class Command(BaseCommand):
             estado='pagada'
         )
         self.stdout.write(self.style.SUCCESS(
-            f'Actualizadas a pagada: {n} (con pagos) + {len(ids_mov)} (con egreso).'
+            f'Actualizadas a pagada: {n} (con pagos) + {vinculadas} (vinculadas).'
         ))
