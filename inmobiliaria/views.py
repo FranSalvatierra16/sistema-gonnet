@@ -30510,6 +30510,29 @@ def reporte_asegurado_liquidaciones(request, disponibilidad_id=None):
 
 
 @login_required
+def _reparar_liquidaciones_cerradas_ya_pagadas(sucursal):
+    """
+    Pasa a «pagada» las cerradas cuya suma de pagos ya cubre el monto
+    (pagos hechos por caja que no actualizaron el estado).
+    """
+    from django.db.models import F, Sum, Value
+    from django.db.models.functions import Coalesce
+    from django.db.models import DecimalField
+
+    zero = Value(Decimal('0'), output_field=DecimalField(max_digits=14, decimal_places=2))
+    tol = Value(Decimal('0.02'), output_field=DecimalField(max_digits=14, decimal_places=2))
+    qs = (
+        LiquidacionPropietario.objects.filter(sucursal=sucursal, estado='cerrada')
+        .annotate(
+            pagado=Coalesce(Sum('pagos__monto'), zero),
+            monto=Coalesce(F('monto_a_pagar'), zero),
+        )
+        .filter(pagado__gt=0)
+        .filter(pagado__gte=F('monto') - tol)
+    )
+    return qs.update(estado='pagada')
+
+
 def lista_liquidaciones(request):
     """
     Vista para listar todas las liquidaciones de propietarios
@@ -30517,6 +30540,11 @@ def lista_liquidaciones(request):
     from django.core.paginator import Paginator
     from django.db.models import Sum
     from inmobiliaria.liquidacion_operacion import enriquecer_info_operacion_liquidaciones
+
+    try:
+        _reparar_liquidaciones_cerradas_ya_pagadas(request.user.sucursal)
+    except Exception:
+        logger.exception('No se pudieron reparar liquidaciones cerradas ya pagadas')
 
     liquidaciones = LiquidacionPropietario.objects.filter(
         sucursal=request.user.sucursal
@@ -35729,6 +35757,9 @@ def detalle_liquidacion(request, liquidacion_id):
         id=liquidacion_id,
         sucursal=request.user.sucursal
     )
+    # Si se pagó por caja y quedó mal en «cerrada», pasar a «pagada».
+    _asegurar_liquidacion_pagada_si_corresponde(liquidacion)
+    liquidacion.refresh_from_db()
     # Solo lectura en GET: recalcular en memoria sin grabar ni sincronizar gastos.
     liquidacion._recalcular_monto_a_pagar_fields()
 
@@ -37290,12 +37321,24 @@ def _validar_liquidacion_para_egreso_caja(liquidacion, total_egreso):
 
 
 def _registrar_pago_liquidacion_desde_egreso(liquidacion, movimiento, monto):
-    """Vincula el egreso de caja a la liquidación (PagoLiquidacion + estado)."""
+    """Vincula el egreso de caja a la liquidación (PagoLiquidacion + estado).
+
+    Cierra primero (si estaba pendiente) y marca «pagada» cuando el egreso
+    cubre el saldo — mismo criterio que el pago desde el detalle.
+    """
     from inmobiliaria.models.liquidacion import PagoLiquidacion
 
     monto = Decimal(str(monto or 0)).quantize(Decimal('0.01'))
     if monto <= Decimal('0.01'):
         return
+
+    # Cerrar/recalcular ANTES de registrar el pago (si no, el monto_a_pagar
+    # puede subir después y el saldo nunca llega a 0 → queda «cerrada»).
+    if liquidacion.estado == 'pendiente':
+        _cerrar_liquidacion_para_pago(liquidacion)
+        liquidacion.refresh_from_db()
+
+    saldo_antes = liquidacion.saldo_pendiente_pago()
     PagoLiquidacion.objects.create(
         liquidacion=liquidacion,
         movimiento_caja=movimiento,
@@ -37303,12 +37346,59 @@ def _registrar_pago_liquidacion_desde_egreso(liquidacion, movimiento, monto):
     )
     liquidacion.movimiento_caja = movimiento
     liquidacion.fecha_procesamiento = timezone.now()
-    if liquidacion.estado == 'pendiente':
-        _cerrar_liquidacion_para_pago(liquidacion)
-        liquidacion.refresh_from_db()
-    if liquidacion.saldo_pendiente_pago() <= Decimal('0.01'):
+    # Pago completo (misma tolerancia que la validación) → pagada.
+    if monto + Decimal('0.02') >= saldo_antes:
         liquidacion.estado = 'pagada'
-    liquidacion.save()
+    elif liquidacion.saldo_pendiente_pago() <= Decimal('0.01'):
+        liquidacion.estado = 'pagada'
+    liquidacion.save(update_fields=['movimiento_caja', 'fecha_procesamiento', 'estado'])
+
+
+def _asegurar_liquidacion_pagada_si_corresponde(liquidacion):
+    """
+    Si está «cerrada» pero ya no tiene saldo (pagos / egreso vinculados),
+    pásala a «pagada». Repara casos viejos pagados por caja.
+    """
+    from inmobiliaria.models.liquidacion import PagoLiquidacion
+
+    if not liquidacion or (liquidacion.estado or '') != 'cerrada':
+        return False
+
+    ya_pagado = liquidacion.monto_ya_pagado()
+    monto = Decimal(str(liquidacion.monto_a_pagar or 0)).quantize(Decimal('0.01'))
+
+    # Sin filas de pago pero con egreso de caja vinculado: crear PagoLiquidacion.
+    if ya_pagado <= Decimal('0.01') and liquidacion.movimiento_caja_id:
+        mov = liquidacion.movimiento_caja
+        total_mov = (
+            Decimal(str(mov.monto_efectivo or 0))
+            + Decimal(str(mov.monto_cheque or 0))
+            + Decimal(str(mov.monto_tarjeta or 0))
+            + Decimal(str(mov.monto_deposito or 0))
+        ).quantize(Decimal('0.01'))
+        if total_mov <= Decimal('0.01'):
+            total_mov = Decimal(str(mov.monto_dolares or 0)).quantize(Decimal('0.01'))
+        if total_mov > Decimal('0.01'):
+            PagoLiquidacion.objects.create(
+                liquidacion=liquidacion,
+                movimiento_caja=mov,
+                monto=min(total_mov, monto) if monto > 0 else total_mov,
+            )
+            ya_pagado = liquidacion.monto_ya_pagado()
+
+    if monto > Decimal('0.01') and ya_pagado + Decimal('0.02') >= monto:
+        liquidacion.estado = 'pagada'
+        if not liquidacion.fecha_procesamiento:
+            liquidacion.fecha_procesamiento = timezone.now()
+        liquidacion.save(update_fields=['estado', 'fecha_procesamiento'])
+        return True
+    if monto <= Decimal('0.01') and ya_pagado > Decimal('0.01'):
+        liquidacion.estado = 'pagada'
+        if not liquidacion.fecha_procesamiento:
+            liquidacion.fecha_procesamiento = timezone.now()
+        liquidacion.save(update_fields=['estado', 'fecha_procesamiento'])
+        return True
+    return False
 
 
 def _pagar_liquidaciones_en_caja(request, liquidaciones, permitir_volver_a_pagar=False):
