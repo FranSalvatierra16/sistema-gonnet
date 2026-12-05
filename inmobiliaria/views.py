@@ -35398,17 +35398,16 @@ def _fecha_periodo_desde_mes_declarado(liquidacion):
 
 def fecha_periodo_libro_liquidacion(liquidacion):
     """
-    Fecha que define el mes de la liquidación en el libro / reporte de deptos.
+    Fecha de la fila en el libro de GASTOS: la que se cargó en la liquidación.
 
     Prioridad:
-    1. Mes declarado en gastos/recibo («SALDO OCTUBRE…»)
-    2. Parte de pago dividida
-    3. Vencimiento de la cuota liquidada
-    4. fecha_desde guardada
+    1. Parte de pago dividida (fecha de esa parte)
+    2. ``fecha_desde`` guardada al crear/editar
+    3. Período de cuotas / procesamiento / creación
+
+    El mes del texto («octubre») se resuelve aparte en la descripción;
+    no se inventa el día 1 del mes del recibo acá.
     """
-    declarado = _fecha_periodo_desde_mes_declarado(liquidacion)
-    if declarado:
-        return declarado
     try:
         from inmobiliaria.liquidacion_operacion import fecha_desde_parte_creada_liquidacion
 
@@ -35417,22 +35416,19 @@ def fecha_periodo_libro_liquidacion(liquidacion):
             return parte
     except Exception:
         pass
+    fd = getattr(liquidacion, 'fecha_desde', None)
+    if fd:
+        return fd
     try:
         cuotas = _cuotas_resueltas_liquidacion(liquidacion)
         if cuotas:
-            # Preferir vencimiento (coincide con el mes del recibo), no ocupación.
-            fvs = [c.fecha_vencimiento for c in cuotas if getattr(c, 'fecha_vencimiento', None)]
-            if fvs:
-                fv = min(fvs)
-                return date(fv.year, fv.month, 1)
             d, _ = _periodo_fechas_desde_cuotas(cuotas)
             if d:
                 return d
     except Exception:
         pass
     return (
-        getattr(liquidacion, 'fecha_desde', None)
-        or getattr(liquidacion, 'fecha_procesamiento', None)
+        getattr(liquidacion, 'fecha_procesamiento', None)
         or getattr(liquidacion, 'fecha_creacion', None)
     )
 
