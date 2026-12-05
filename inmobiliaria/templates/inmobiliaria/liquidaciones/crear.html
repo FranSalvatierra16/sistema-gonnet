@@ -1156,6 +1156,8 @@ document.addEventListener('DOMContentLoaded', function() {
                            data-monto-total="${montoTotalFila}"
                            data-monto-propietario="${montoPropFila}"
                            data-monto-inmobiliaria="${(montoReciboRaw != null && montoReciboRaw !== '') ? '0' : (op.monto_inmobiliaria || '0')}"
+                           data-monto-cochera="${(montoReciboRaw != null && montoReciboRaw !== '') ? '0' : (op.monto_cochera || '0')}"
+                           data-monto-fondo="${(montoReciboRaw != null && montoReciboRaw !== '') ? '0' : (op.monto_fondo || '0')}"
                            data-es-primera-cuota="${esPrimeraCuota}"
                            data-anticipada="${op.anticipada ? '1' : '0'}"
                            data-comision-locador="${comLoc}"
@@ -1173,6 +1175,8 @@ document.addEventListener('DOMContentLoaded', function() {
                            data-monto-total="${montoTotalFila}"
                            data-monto-propietario="${montoPropFila}"
                            data-monto-inmobiliaria="${(montoReciboRaw != null && montoReciboRaw !== '') ? '0' : (op.monto_inmobiliaria || '0')}"
+                           data-monto-cochera="${(montoReciboRaw != null && montoReciboRaw !== '') ? '0' : (op.monto_cochera || '0')}"
+                           data-monto-fondo="${(montoReciboRaw != null && montoReciboRaw !== '') ? '0' : (op.monto_fondo || '0')}"
                            data-es-primera-cuota="${esPrimeraCuota}"
                            data-anticipada="${op.anticipada ? '1' : '0'}"
                            data-comision-locador="${comLoc}"
@@ -1342,8 +1346,7 @@ document.addEventListener('DOMContentLoaded', function() {
             || (extraCarga.montoTotal && String(extraCarga.montoTotal).trim() !== '')
         );
         if (hayMontosGuardados) {
-            // No pisar el monto al propietario restaurado con la suma de ops (puede venir 0 al editar).
-            recalcularInmobiliariaResto();
+            // No recalcular inmobiliaria ni pisar propietario/cochera de carátula o bootstrap.
             actualizarResumenLiquidacion({ preservarMontoProp: true });
             if (typeof actualizarResumenDivision === 'function') {
                 try { actualizarResumenDivision(); } catch (e) { /* noop */ }
@@ -2541,13 +2544,18 @@ document.addEventListener('DOMContentLoaded', function() {
         return c <= 0.009 && f <= 0.009;
     }
 
-    /** Inmobiliaria = total − propietario cuando cochera y fondo están vacíos. */
+    /**
+     * Inmobiliaria = total − propietario − cochera − fondo.
+     * No pisa montos si el usuario/carátula ya los fijó (edición / bootstrap).
+     */
     function recalcularInmobiliariaResto() {
-        if (!montoInmobiliaria || !cocheraYFondoVaciosLiq()) return;
+        if (!montoInmobiliaria || montosEditadosManualmente) return;
         const total = parseNumeroEsAR(montoTotal.value);
         const prop = parseNumeroEsAR(montoPropietario.value);
-        if (total <= 0.009 && prop <= 0.009) return;
-        montoInmobiliaria.value = fmtMontoCampoLiq(total - prop);
+        const coch = montoCochera ? parseNumeroEsAR(montoCochera.value) : 0;
+        const fondo = montoFondoMantenimiento ? parseNumeroEsAR(montoFondoMantenimiento.value) : 0;
+        if (total <= 0.009 && prop <= 0.009 && coch <= 0.009 && fondo <= 0.009) return;
+        montoInmobiliaria.value = fmtMontoCampoLiq(total - prop - coch - fondo);
     }
 
     function asegurarFormatoMontoPropietario() {
@@ -2562,6 +2570,8 @@ document.addEventListener('DOMContentLoaded', function() {
         let totalMonto = 0;
         let totalMontoPropietario = 0;
         let totalMontoInmobiliaria = 0;
+        let totalMontoCochera = 0;
+        let totalMontoFondo = 0;
         let fechaDesdeMin = null;
         let fechaHastaMax = null;
         
@@ -2570,10 +2580,14 @@ document.addEventListener('DOMContentLoaded', function() {
             const montoTotalOp = parseFloat(cb.getAttribute('data-monto-total')) || 0;
             const montoPropietarioOp = parseFloat(cb.getAttribute('data-monto-propietario')) || 0;
             const montoInmobiliariaOp = parseFloat(cb.getAttribute('data-monto-inmobiliaria')) || 0;
+            const montoCocheraOp = parseFloat(cb.getAttribute('data-monto-cochera')) || 0;
+            const montoFondoOp = parseFloat(cb.getAttribute('data-monto-fondo')) || 0;
             
             totalMonto += montoTotalOp;
             totalMontoPropietario += montoPropietarioOp;
             totalMontoInmobiliaria += montoInmobiliariaOp;
+            totalMontoCochera += montoCocheraOp;
+            totalMontoFondo += montoFondoOp;
             
             const fechaDesde = cb.getAttribute('data-fecha-desde');
             const fechaHasta = cb.getAttribute('data-fecha-hasta');
@@ -2599,10 +2613,20 @@ document.addEventListener('DOMContentLoaded', function() {
                 montoTotal.value = fmtMontoCampoLiq(totalMonto);
             }
             renderMontosPropPorOperacion();
-            if (cocheraYFondoVaciosLiq()) {
-                recalcularInmobiliariaResto();
-            } else if (!montosEditadosManualmente) {
-                montoInmobiliaria.value = fmtMontoCampoLiq(totalMontoInmobiliaria);
+            if (!montosEditadosManualmente) {
+                if (montoCochera) {
+                    montoCochera.value = totalMontoCochera > 0.009
+                        ? fmtMontoCampoLiq(totalMontoCochera) : '0,00';
+                }
+                if (montoFondoMantenimiento) {
+                    montoFondoMantenimiento.value = totalMontoFondo > 0.009
+                        ? fmtMontoCampoLiq(totalMontoFondo) : '0,00';
+                }
+                if (totalMontoInmobiliaria > 0.009 || totalMontoCochera > 0.009 || totalMontoFondo > 0.009) {
+                    montoInmobiliaria.value = fmtMontoCampoLiq(totalMontoInmobiliaria);
+                } else {
+                    recalcularInmobiliariaResto();
+                }
             }
             actualizarResumenLiquidacion();
             if (fechaDesdeMin) {
@@ -2704,6 +2728,18 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
+    // Desde carátula u otra pantalla: buscar operación por número y pre-cargar pendientes
+    const operacionInicial = '{{ operacion_buscar_inicial|default:"" }}';
+    const editBootstrapEl = document.getElementById('liquidacion-edit-bootstrap');
+    let editBootstrap = null;
+    if (editBootstrapEl) {
+        try { editBootstrap = JSON.parse(editBootstrapEl.textContent); } catch (e) { editBootstrap = null; }
+    }
+    // En edición, no auto-recalcular inmobiliaria (respeta carátula / montos guardados).
+    if (editBootstrap && editBootstrap.montosEditadosManualmente) {
+        montosEditadosManualmente = true;
+    }
+
     // Formato inicial de montos precargados (ej. 3710000 → 3.710.000,00)
     [montoTotal, montoPropietario, montoInmobiliaria, montoCochera, montoFondoMantenimiento].forEach(function(el) {
         if (el && String(el.value || '').trim()) {
@@ -2712,14 +2748,6 @@ document.addEventListener('DOMContentLoaded', function() {
     });
     renderMontosPropPorOperacion();
     recalcularInmobiliariaResto();
-
-    // Desde carátula u otra pantalla: buscar operación por número y pre-cargar pendientes
-    const operacionInicial = '{{ operacion_buscar_inicial|default:"" }}';
-    const editBootstrapEl = document.getElementById('liquidacion-edit-bootstrap');
-    let editBootstrap = null;
-    if (editBootstrapEl) {
-        try { editBootstrap = JSON.parse(editBootstrapEl.textContent); } catch (e) { editBootstrap = null; }
-    }
     if (editBootstrap && editBootstrap.propiedad_id) {
         const pidEdit = String(editBootstrap.propiedad_id);
         asegurarOpcionPropiedad(pidEdit);

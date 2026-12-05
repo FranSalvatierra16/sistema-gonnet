@@ -34432,11 +34432,19 @@ def _operaciones_gastos_pendientes_data(
                 reparto_liquidacion_reserva_por_dia(reserva)
             )
 
-            total_reserva_eff, monto_propietario_total, monto_inmobiliaria_total, _, _ = (
-                reserva.montos_liquidacion_efectivos(
-                    total_reserva, monto_propietario_total, monto_inmobiliaria_total
-                )
+            (
+                total_reserva_eff,
+                monto_propietario_total,
+                monto_inmobiliaria_total,
+                monto_cochera_total,
+                monto_fondo_total,
+            ) = reserva.montos_liquidacion_efectivos(
+                total_reserva, monto_propietario_total, monto_inmobiliaria_total
             )
+            try:
+                monto_cochera_total = reserva.cochera_oficina_total_liquidacion()
+            except Exception:
+                monto_cochera_total = Decimal(str(monto_cochera_total or 0))
 
             saldo_liq = saldo_liquidacion_reserva(
                 reserva, excepto_liquidacion_id=excepto_liquidacion_id
@@ -34479,9 +34487,16 @@ def _operaciones_gastos_pendientes_data(
                 continue
 
             # Si ya hay liquidaciones parciales, ofrecer solo el pendiente al propietario.
+            # Cochera/fondo/inmobiliaria de carátula solo en la primera liquidación.
             monto_prop_ofrecer = saldo_liq['pendiente'] if saldo_liq['tiene_liquidaciones'] else monto_propietario_total
             monto_inm_ofrecer = (
                 Decimal('0') if saldo_liq['tiene_liquidaciones'] else monto_inmobiliaria_total
+            )
+            monto_coch_ofrecer = (
+                Decimal('0') if saldo_liq['tiene_liquidaciones'] else Decimal(str(monto_cochera_total or 0))
+            )
+            monto_fondo_ofrecer = (
+                Decimal('0') if saldo_liq['tiene_liquidaciones'] else Decimal(str(monto_fondo_total or 0))
             )
             fd_pend, fh_pend = fechas_periodo_pendiente_reserva(reserva)
             desc = f'Reserva #{reserva.id} - {_nombre_cliente_reserva_liquidacion(reserva)}'
@@ -34513,6 +34528,8 @@ def _operaciones_gastos_pendientes_data(
                 'monto_propietario_pendiente': str(saldo_liq['pendiente']),
                 'liquidacion_parcial': bool(saldo_liq['tiene_liquidaciones'] and not saldo_liq['completa']),
                 'monto_inmobiliaria': str(monto_inm_ofrecer),
+                'monto_cochera': str(monto_coch_ofrecer),
+                'monto_fondo': str(monto_fondo_ofrecer),
                 'dias': dias_reserva,
             })
     
@@ -36796,6 +36813,35 @@ def editar_liquidacion(request, liquidacion_id):
         except Exception:
             pass
 
+    # Inmobiliaria / cochera / fondo: preferir carátula de la reserva en la parte
+    # principal (así no se pierden p.ej. 800 inmo + 400 cochera al editar).
+    monto_inm_form = Decimal(str(liquidacion.monto_inmobiliaria or 0))
+    monto_coch_form = Decimal(str(liquidacion.monto_cochera or 0))
+    monto_fondo_form = Decimal(str(liquidacion.monto_fondo_mantenimiento or 0))
+    es_parte_secundaria = False
+    if division_bootstrap:
+        try:
+            es_parte_secundaria = int(division_bootstrap.get('parteCreada') or 1) > 1
+        except (TypeError, ValueError):
+            es_parte_secundaria = False
+    reserva_edit = liquidacion.reserva
+    if reserva_edit and not es_parte_secundaria:
+        if reserva_edit.liq_monto_inmobiliaria is not None:
+            monto_inm_form = Decimal(str(reserva_edit.liq_monto_inmobiliaria)).quantize(
+                Decimal('0.01')
+            )
+        coch_car = (
+            reserva_edit.cochera_oficina_total_liquidacion()
+            if hasattr(reserva_edit, 'cochera_oficina_total_liquidacion')
+            else Decimal(str(reserva_edit.liq_monto_cochera or 0))
+        )
+        if coch_car > Decimal('0.01') or reserva_edit.liq_monto_cochera is not None:
+            monto_coch_form = coch_car.quantize(Decimal('0.01'))
+        if reserva_edit.liq_monto_fondo is not None:
+            monto_fondo_form = Decimal(str(reserva_edit.liq_monto_fondo or 0)).quantize(
+                Decimal('0.01')
+            )
+
     edit_bootstrap = {
         'liquidacion_id': liquidacion.id,
         'propiedad_id': liquidacion.propiedad_id,
@@ -36804,9 +36850,9 @@ def editar_liquidacion(request, liquidacion_id):
         'montosEditadosManualmente': True,
         'montoTotal': format_monto_argentino(liquidacion.monto_total_operacion or 0),
         'montoPropietario': format_monto_argentino(monto_prop_form),
-        'montoInmobiliaria': format_monto_argentino(liquidacion.monto_inmobiliaria or 0),
-        'montoCochera': format_monto_argentino(liquidacion.monto_cochera or 0),
-        'montoFondo': format_monto_argentino(liquidacion.monto_fondo_mantenimiento or 0),
+        'montoInmobiliaria': format_monto_argentino(monto_inm_form),
+        'montoCochera': format_monto_argentino(monto_coch_form),
+        'montoFondo': format_monto_argentino(monto_fondo_form),
         'fechaDesde': liquidacion.fecha_desde.strftime('%Y-%m-%d') if liquidacion.fecha_desde else '',
         'fechaHasta': liquidacion.fecha_hasta.strftime('%Y-%m-%d') if liquidacion.fecha_hasta else '',
         'comisionLocador': format_monto_argentino(liquidacion.comision_locador or 0),
@@ -36831,9 +36877,9 @@ def editar_liquidacion(request, liquidacion_id):
         'moneda_inicial': (liquidacion.moneda or 'ARS'),
         'monto_total': format_monto_argentino(liquidacion.monto_total_operacion or 0),
         'monto_propietario_inicial': format_monto_argentino(monto_prop_form),
-        'monto_inmobiliaria_inicial': format_monto_argentino(liquidacion.monto_inmobiliaria or 0),
-        'monto_cochera_inicial': format_monto_argentino(liquidacion.monto_cochera or 0),
-        'monto_fondo_inicial': format_monto_argentino(liquidacion.monto_fondo_mantenimiento or 0),
+        'monto_inmobiliaria_inicial': format_monto_argentino(monto_inm_form),
+        'monto_cochera_inicial': format_monto_argentino(monto_coch_form),
+        'monto_fondo_inicial': format_monto_argentino(monto_fondo_form),
         'fecha_desde_inicial': (
             liquidacion.fecha_desde.strftime('%Y-%m-%d') if liquidacion.fecha_desde else ''
         ),
