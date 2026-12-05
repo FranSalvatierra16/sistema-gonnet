@@ -119,12 +119,16 @@ def _tipo_key_liq(liq):
 @login_required
 def liquidaciones_pendientes(request):
     """
-    Liquidaciones ya creadas en estado «pendiente» (aún no confirmadas).
-    Las «cerrada» se pagan desde el detalle / lista / caja, no acá.
+    Liquidaciones a pagar: «pendiente» y «cerrada» sin cobro completo.
+    Las ya pagadas por caja se reparan a «pagada» y no figuran acá.
     Orden: alfabético por propietario.
     """
     from inmobiliaria.liquidacion_operacion import enriquecer_info_operacion_liquidaciones
-    from inmobiliaria.views import _reparar_liquidaciones_cerradas_ya_pagadas
+    from inmobiliaria.views import (
+        _pago_cubre_monto_liquidacion,
+        _reparar_liquidaciones_cerradas_ya_pagadas,
+        _suma_pagos_reales_liquidacion,
+    )
 
     sucursal = request.user.sucursal
     # Las ya cobradas por caja pasan a pagada y se vinculan (no deben quedar cerradas).
@@ -136,15 +140,15 @@ def liquidaciones_pendientes(request):
     q = (request.GET.get('q') or '').strip()
     tipo_filtro = (request.GET.get('tipo') or '').strip()
 
-    # Solo pendientes: las cerradas no deben figurar como «liq pendiente».
-    estados_a_pagar = ('pendiente',)
+    # Pendientes + cerradas aún no cobradas (pagadas/oficina/canceladas fuera).
+    estados_a_pagar = ('pendiente', 'cerrada')
     qs = (
         LiquidacionPropietario.objects.filter(
             sucursal=sucursal,
             estado__in=estados_a_pagar,
         )
         .exclude(
-            estado__in=('cerrada', 'pagada', 'oficina', 'procesada', 'cancelada'),
+            estado__in=('pagada', 'oficina', 'procesada', 'cancelada'),
         )
         .select_related(
             'propietario',
@@ -180,6 +184,13 @@ def liquidaciones_pendientes(request):
         estado_norm = (liq.estado or '').strip().lower()
         if estado_norm not in estados_a_pagar:
             continue
+
+        # Cerrada ya cubierta por pagos reales → no listar (aunque no haya pasado a pagada).
+        if estado_norm == 'cerrada':
+            monto_liq = _decimal(liq.monto_a_pagar)
+            pagado = _suma_pagos_reales_liquidacion(liq)
+            if _pago_cubre_monto_liquidacion(pagado, monto_liq):
+                continue
 
         ok, fi, ff = _pasa_filtro_periodo(liq, desde, hasta)
         if not ok:

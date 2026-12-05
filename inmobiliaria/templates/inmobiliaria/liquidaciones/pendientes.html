@@ -55,10 +55,9 @@
         </p>
     </div>
     <p class="text-muted no-print">
-        Solo liquidaciones en estado <strong>pendiente</strong> (aún no confirmadas), orden alfabético por propietario.
-        Las <strong>cerradas</strong> se pagan desde el detalle o el listado general; no se muestran acá
-        ni las <strong>pagadas</strong>, de <strong>oficina</strong> o canceladas.
-        El filtro de fechas usa el <strong>período liquidado</strong>.
+        Liquidaciones <strong>pendientes</strong> y <strong>cerradas</strong> que todavía no se pagaron,
+        orden alfabético por propietario. No se muestran las <strong>pagadas</strong>, de
+        <strong>oficina</strong> o canceladas. El filtro de fechas usa el <strong>período liquidado</strong>.
     </p>
 
     <div class="card shadow mb-3 no-print">
@@ -114,6 +113,7 @@
                         <th>Operación</th>
                         <th>Período</th>
                         <th class="text-nowrap">N° de Liq</th>
+                        <th>Estado</th>
                         <th class="text-end">Importe a pagar</th>
                         <th class="no-print"></th>
                     </tr>
@@ -132,6 +132,13 @@
                             {% if f.fecha_fin and f.fecha_fin != f.fecha_inicio %} – {{ f.fecha_fin|date:"d/m/Y" }}{% endif %}
                         </td>
                         <td class="text-nowrap"><strong>{{ f.n_liq }}</strong></td>
+                        <td class="text-nowrap">
+                            {% if f.estado == 'cerrada' %}
+                            <span class="badge bg-secondary">Cerrada</span>
+                            {% else %}
+                            <span class="badge bg-warning text-dark">Pendiente</span>
+                            {% endif %}
+                        </td>
                         <td class="text-end text-nowrap fw-semibold">{% if f.moneda == 'USD' %}U$S{% else %}${% endif %}{{ f.monto_propietario|format_price }}</td>
                         <td class="text-end no-print">
                             <a href="{{ f.url_detalle }}" class="btn btn-sm btn-primary text-nowrap">
@@ -141,8 +148,8 @@
                     </tr>
                     {% empty %}
                     <tr>
-                        <td colspan="7" class="text-center text-muted py-4">
-                            No hay liquidaciones pendientes (creadas y sin pagar) con esos filtros.
+                        <td colspan="8" class="text-center text-muted py-4">
+                            No hay liquidaciones pendientes o cerradas sin pagar con esos filtros.
                         </td>
                     </tr>
                     {% endfor %}
@@ -151,7 +158,7 @@
                 <tfoot>
                     {% for moneda, t in totales %}
                     <tr class="table-light table-print-total">
-                        <td colspan="5" class="text-end fw-semibold">
+                        <td colspan="6" class="text-end fw-semibold">
                             Total{% if totales|length > 1 %} ({{ moneda }}){% endif %}
                         </td>
                         <td class="text-end text-nowrap fw-bold">
