@@ -46,15 +46,22 @@ def _aware_day_end_exclusive(d):
 
 def _operacion_en_periodo_asegurado(propiedad, fecha_inicio, fecha_fin):
     """True si el rango de la operación se solapa con una Disponibilidad marcada asegurado."""
-    if not propiedad or not fecha_inicio or not fecha_fin:
+    if not propiedad or not fecha_inicio:
         return False
     from inmobiliaria.models import Disponibilidad
 
+    fi = fecha_inicio
+    ff = fecha_fin or fecha_inicio
+    if hasattr(fi, 'date') and callable(fi.date):
+        fi = fi.date()
+    if hasattr(ff, 'date') and callable(ff.date):
+        ff = ff.date()
+    prop_id = getattr(propiedad, 'pk', None) or getattr(propiedad, 'id', None) or propiedad
     return Disponibilidad.objects.filter(
-        propiedad=propiedad,
+        propiedad_id=prop_id,
         asegurado=True,
-        fecha_inicio__lte=fecha_fin,
-        fecha_fin__gte=fecha_inicio,
+        fecha_inicio__lte=ff,
+        fecha_fin__gte=fi,
     ).exists()
 
 
@@ -88,6 +95,7 @@ LISTA_CARATULAS_QUERY_KEYS = (
     'estado_caratula',
     'todo',
     'page',
+    'obs',
 )
 
 
@@ -164,9 +172,9 @@ def _url_lista_caratulas_desde_request(request):
     return f'{base}?{qs}' if qs else base
 
 
-def _redirect_caratula_con_filtros(view_name, pk, request):
+def _redirect_caratula_con_filtros(view_name, pk, request, extra=None):
     url = reverse(view_name, args=[pk])
-    qs = urlencode(_params_lista_caratulas_desde_get(request.GET))
+    qs = urlencode(_params_lista_caratulas_desde_get(request.GET, extra=extra))
     if qs:
         url = f'{url}?{qs}'
     return redirect(url)
@@ -5042,6 +5050,11 @@ def _procesar_add_observacion_cobro(request, contrato):
     from inmobiliaria.views import _nombre_concepto_caja
 
     concepto_raw = (request.POST.get('concepto_caja_id') or request.POST.get('concepto_buscar') or '').strip()
+    # Si viene «10 — EDEA» desde el input visible, quedarse con el ID.
+    if '—' in concepto_raw or ' - ' in concepto_raw:
+        cabeza = concepto_raw.split('—', 1)[0].split(' - ', 1)[0].strip()
+        if cabeza:
+            concepto_raw = cabeza
     detalle = (request.POST.get('detalle') or '').strip()[:400]
     moneda = (request.POST.get('moneda') or 'ARS').strip().upper()
     if moneda not in ('ARS', 'USD'):
@@ -5357,10 +5370,14 @@ def caratula_contrato(request, contrato_id):
             return _redirect_caratula_con_filtros('inmobiliaria:caratula_contrato', contrato_id, request)
         if action == 'add_observacion_cobro':
             _procesar_add_observacion_cobro(request, contrato)
-            return _redirect_caratula_con_filtros('inmobiliaria:caratula_contrato', contrato_id, request)
+            return _redirect_caratula_con_filtros(
+                'inmobiliaria:caratula_contrato', contrato_id, request, extra={'obs': '1'}
+            )
         if action == 'delete_observacion_cobro':
             _procesar_delete_observacion_cobro(request, contrato)
-            return _redirect_caratula_con_filtros('inmobiliaria:caratula_contrato', contrato_id, request)
+            return _redirect_caratula_con_filtros(
+                'inmobiliaria:caratula_contrato', contrato_id, request, extra={'obs': '1'}
+            )
         if action == 'save_comisiones_caratula':
             from django.contrib import messages
             from inmobiliaria.decimal_utils import parse_decimal_monto

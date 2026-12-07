@@ -1,6 +1,11 @@
 {# Requiere: cl (caratula_legacy), fecha_desde, fecha_hasta, hora_desde, hora_hasta, cancel_url #}
 <div class="caratula-legacy-wrap">
-    <div class="caratula-legacy-title">Consulta de Carátulas</div>
+    <div class="caratula-legacy-title-row">
+        <div class="caratula-legacy-title">Consulta de Carátulas</div>
+        {% if cl.depto_asegurado %}
+        <div class="caratula-meta-asegurado caratula-meta-asegurado--hero" title="Departamento asegurado en el período de la operación">A</div>
+        {% endif %}
+    </div>
     <div class="caratula-legacy-sub">General — {{ cl.tipo_operacion_str }}</div>
 
     <div class="caratula-legacy-top">

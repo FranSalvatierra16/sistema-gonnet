@@ -239,8 +239,8 @@
             <div class="modal-body">
                 <div class="mb-2 d-flex flex-wrap gap-1 align-items-center" id="modalObsFiltros">
                     <span class="small text-muted me-1">Ver:</span>
-                    <button type="button" class="btn btn-sm btn-outline-secondary active" data-obs-filtro="todos">Todos</button>
-                    <button type="button" class="btn btn-sm btn-outline-secondary" data-obs-filtro="pendientes">Pendientes</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-obs-filtro="todos">Todos</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary active" data-obs-filtro="pendientes">Pendientes</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary" data-obs-filtro="cobrados">Cobrados</button>
                 </div>
                 <div id="modalObsLista" class="mb-3"></div>
@@ -341,7 +341,18 @@
         return d.getFullYear() + '-' + m + '-' + day;
     }
 
-    var filtroObs = 'todos';
+    var filtroObs = 'pendientes';
+
+    function activarFiltro(nombre) {
+        filtroObs = nombre || 'pendientes';
+        var filtrosEl = document.getElementById('modalObsFiltros');
+        if (filtrosEl) {
+            filtrosEl.querySelectorAll('[data-obs-filtro]').forEach(function (b) {
+                b.classList.toggle('active', (b.getAttribute('data-obs-filtro') || '') === filtroObs);
+            });
+        }
+        renderLista();
+    }
 
     function renderLista() {
         var lista = document.getElementById('modalObsLista');
@@ -430,11 +441,7 @@
     if (filtrosEl) {
         filtrosEl.querySelectorAll('[data-obs-filtro]').forEach(function (btn) {
             btn.addEventListener('click', function () {
-                filtroObs = btn.getAttribute('data-obs-filtro') || 'todos';
-                filtrosEl.querySelectorAll('[data-obs-filtro]').forEach(function (b) {
-                    b.classList.toggle('active', b === btn);
-                });
-                renderLista();
+                activarFiltro(btn.getAttribute('data-obs-filtro') || 'pendientes');
             });
         });
     }
@@ -541,31 +548,52 @@
         ocultarDropdown();
     });
 
+    function parseMontoAr(raw) {
+        var s = String(raw == null ? '' : raw).trim();
+        if (!s) return NaN;
+        s = s.replace(/\s/g, '').replace(/\$/g, '');
+        if (s.indexOf(',') >= 0) {
+            s = s.replace(/\./g, '').replace(',', '.');
+        }
+        return Number(s);
+    }
+
     var formAdd = document.getElementById('formAddObservacionCobro');
     if (formAdd) {
         formAdd.addEventListener('submit', function (ev) {
             var hid = document.getElementById('modalObsConceptoId');
             var inp = document.getElementById('modalObsConceptoBuscar');
+            var montoInp = formAdd.querySelector('[name=monto]');
             var cid = hid && hid.value ? String(hid.value).trim() : '';
             if (!cid && inp) {
                 var term = String(inp.value || '').trim();
                 var exact = ultimosConceptos.find(function (c) {
                     return String(c.id).toLowerCase() === term.toLowerCase()
-                        || String(c.nombre || '').toLowerCase() === term.toLowerCase();
+                        || String(c.nombre || '').toLowerCase() === term.toLowerCase()
+                        || (String(c.id) + ' — ' + String(c.nombre || '')).toLowerCase() === term.toLowerCase();
                 });
                 if (!exact && ultimosConceptos.length === 1) exact = ultimosConceptos[0];
                 if (exact) {
                     seleccionarConcepto(exact);
                     cid = String(exact.id);
                 } else if (term) {
-                    if (hid) hid.value = term;
-                    cid = term;
+                    // «10 — EDEA» → 10
+                    var cabeza = term.split('—')[0].split(' - ')[0].trim();
+                    if (hid) hid.value = cabeza || term;
+                    cid = cabeza || term;
                 }
             }
             if (!cid) {
                 ev.preventDefault();
                 alert('Elegí un concepto de la lista (por ID o nombre).');
                 if (inp) inp.focus();
+                return;
+            }
+            var montoVal = parseMontoAr(montoInp && montoInp.value);
+            if (!(montoVal > 0)) {
+                ev.preventDefault();
+                alert('Indicá un monto mayor a cero.');
+                if (montoInp) montoInp.focus();
             }
         });
     }
@@ -598,10 +626,25 @@
         var fechaInp = document.getElementById('modalObsFecha');
         if (fechaInp) fechaInp.value = hoyISO();
         limpiarConcepto();
-        renderLista();
+        activarFiltro('pendientes');
     });
 
     initTooltipObs();
+
+    // Tras agregar/borrar, reabrir el modal (?obs=1).
+    try {
+        var params = new URLSearchParams(window.location.search || '');
+        if (params.get('obs') === '1' && window.bootstrap && bootstrap.Modal) {
+            var inst = bootstrap.Modal.getOrCreateInstance(modal);
+            inst.show();
+            params.delete('obs');
+            var clean = params.toString();
+            var nextUrl = window.location.pathname + (clean ? ('?' + clean) : '') + (window.location.hash || '');
+            if (window.history && window.history.replaceState) {
+                window.history.replaceState({}, '', nextUrl);
+            }
+        }
+    } catch (e) {}
 })();
 </script>
 {% endblock %}
