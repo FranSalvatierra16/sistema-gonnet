@@ -63,8 +63,8 @@ _RE_OPERACION_ANULADA = re.compile(
 # Cobros mal vinculados que no deben aparecer en libros de oficina (desconfiguran totales).
 _MOVIMIENTOS_EXCLUIDOS_LIBRO_OFICINA = frozenset({4441})
 
-# Ingresos de caja que son cobros / saldos de operación: el libro solo lleva
-# gastos (egresos) y liquidaciones confirmadas (alquileres).
+# Ingresos de caja que son cobros / saldos de operación: el libro acredita
+# alquileres de locación vía liquidación. Sí admite cobros de cochera del depto.
 _RE_COBRO_LOCACION_LIBRO = re.compile(
     r'(?:'
     r'total\s+locaci[oó]n'
@@ -77,6 +77,7 @@ _RE_COBRO_LOCACION_LIBRO = re.compile(
     r')',
     re.IGNORECASE,
 )
+_RE_COCHERA_LIBRO = re.compile(r'cocheras?', re.IGNORECASE)
 
 
 def _concepto_es_operacion_anulada(concepto):
@@ -84,9 +85,20 @@ def _concepto_es_operacion_anulada(concepto):
     return bool(_RE_OPERACION_ANULADA.search(concepto or ''))
 
 
+def _concepto_es_cochera_libro(concepto):
+    """True si el texto es un cobro/concepto de cochera del depto."""
+    return bool(_RE_COCHERA_LIBRO.search(concepto or ''))
+
+
 def _concepto_es_cobro_locacion_libro(concepto):
-    """True si el texto parece un cobro/saldo de operación (locación/depósito/etc.)."""
-    return bool(_RE_COBRO_LOCACION_LIBRO.search(concepto or ''))
+    """
+    True si el texto parece un cobro/saldo de operación (locación/depósito/etc.).
+    Los alquileres de cochera no cuentan: van al libro como ingreso del depto.
+    """
+    texto = concepto or ''
+    if _concepto_es_cochera_libro(texto):
+        return False
+    return bool(_RE_COBRO_LOCACION_LIBRO.search(texto))
 
 
 def _texto_movimiento_filtro_libro(mov):
@@ -116,10 +128,25 @@ def _es_egreso_caja(mov):
     return tipo in ('EG', 'E', 'EGRESO')
 
 
+def _ingreso_va_al_libro_oficina(mov):
+    """
+    Ingresos de caja que sí figuran en el libro del depto.
+    Hoy: cobros de cochera. Locación/operación siguen fuera (van por liquidación).
+    """
+    if not _es_ingreso_caja(mov):
+        return False
+    texto = _texto_movimiento_filtro_libro(mov)
+    if _concepto_es_operacion_anulada(texto):
+        return False
+    if _concepto_es_cochera_libro(texto):
+        return True
+    return False
+
+
 def _movimiento_excluido_libro_oficina(mov, propiedad=None):
     """
     True si el movimiento no debe figurar en el libro de oficina.
-    El libro solo muestra gastos (egresos) y liquidaciones: ningún ingreso de caja.
+    Gastos (egresos) + liquidaciones + ingresos de cochera del depto.
     """
     try:
         mid = int(getattr(mov, 'id', 0) or 0)
@@ -129,9 +156,9 @@ def _movimiento_excluido_libro_oficina(mov, propiedad=None):
         return True
     if propiedad is not None and _movimiento_ajeno_al_libro(mov, propiedad):
         return True
-    # Solo gastos + liquidaciones: los ingresos de caja no van al libro.
+    # Ingresos de caja: solo cochera (y similares) pasan; locación no.
     if _es_ingreso_caja(mov):
-        return True
+        return not _ingreso_va_al_libro_oficina(mov)
     # Defensa: cobros de locación/honorarios con tipo vacío o raro (no egresos reales).
     if not _es_egreso_caja(mov) and _concepto_es_cobro_locacion_libro(
         _texto_movimiento_filtro_libro(mov)
@@ -2181,6 +2208,7 @@ def _fila_libro_desde_movimiento(mov, monto_prop_por_reserva=None, cotiz_por_res
     Mapea un MovimientoCaja a las columnas del libro.
     Ingresos de Operación N / Contrato #N no entran acá: van al libro recién
     con liquidación confirmada (monto del depto/propietario).
+    Sí entran cobros de cochera del depto (columna Alquileres).
     En egresos solo la parte depto/propietario (excluye proporcional inquilino).
     Devuelve None si el egreso es 100% a cargo del inquilino (no va al libro).
     """
@@ -2204,16 +2232,17 @@ def _fila_libro_desde_movimiento(mov, monto_prop_por_reserva=None, cotiz_por_res
     if _concepto_es_operacion_anulada(conc_chk):
         return None
 
-    # El libro del depto solo lleva gastos (egresos) y liquidaciones.
-    # Ningún ingreso de caja (saldos, depósitos, operaciones, cobros).
-    # Ej. Falucho 1364 27/11: «Total Locación y/o Honorarios» $120.000 (recibo)
-    # no debe listarse; sí la liquidación al propietario ($80.000).
+    # Locación/depósitos/operaciones: no listar el bruto de caja (van por liquidación).
+    # Cobros de cochera del depto sí van a Alquileres.
     if not es_egreso:
-        return None
+        if not _ingreso_va_al_libro_oficina(mov):
+            return None
+        if ars <= Decimal('0.01') and usd <= Decimal('0.01'):
+            return None
 
     # Egresos de pago de liquidación al propietario: el alquiler ya se acredita
     # por la fila de liquidación confirmada; no duplicar como gasto.
-    if re.search(r'Liquidaci[oó]n\s+Propietario', conc_chk, re.IGNORECASE):
+    if es_egreso and re.search(r'Liquidaci[oó]n\s+Propietario', conc_chk, re.IGNORECASE):
         return None
 
     if es_egreso:
