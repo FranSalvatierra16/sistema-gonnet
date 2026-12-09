@@ -33842,6 +33842,145 @@ def _marcar_egresos_inquilino_cobrados(egreso_ids, movimiento_ingreso, sucursal)
     return actualizados
 
 
+def _egresos_caja_cobrados_inquilino(propiedad, sucursal):
+    """
+    Egresos a cargo del inquilino ya marcados como cobrados en un recibo de cuota.
+    Para listarlos en el modal Observaciones → Cobrados.
+    """
+    if not propiedad or not sucursal:
+        return []
+
+    try:
+        egresos = (
+            MovimientoCaja.objects.filter(
+                propiedad=propiedad,
+                sucursal=sucursal,
+                tipo=TipoMovimientoCajaEnum.EGRESO,
+                fecha_eliminacion__isnull=True,
+            )
+            .filter(Q(a_descontar='inquilino') | Q(monto_a_inquilino__gt=0))
+            .filter(
+                Q(concepto_detalle__icontains=MARKER_COBRADO_INQUILINO)
+                | Q(concepto__icontains=MARKER_COBRADO_INQUILINO)
+            )
+            .exclude(concepto__icontains='Liquidación Propietario')
+            .order_by('-fecha', '-id')
+        )
+        egresos_list = list(egresos[:200])
+    except Exception:
+        logger.exception('_egresos_caja_cobrados_inquilino: fallo query')
+        return []
+
+    try:
+        MovimientoCaja.precargar_nombres_concepto(egresos_list, sucursal)
+    except Exception:
+        pass
+
+    out = []
+    for egreso in egresos_list:
+        try:
+            monto = _monto_cargo_inquilino_egreso_caja(egreso)
+            if monto <= 0:
+                continue
+            try:
+                cid = (egreso.concepto_catalogo_id() or '').strip()
+            except Exception:
+                cid = ''
+            try:
+                nombre = (egreso.nombre_concepto_catalogo or '').strip()
+            except Exception:
+                nombre = ''
+            if not nombre or nombre == '—':
+                try:
+                    nombre = (egreso.descripcion_para_gasto_liquidacion_propietario() or '').strip()
+                except Exception:
+                    nombre = ''
+            if not nombre:
+                nombre = (egreso.concepto or f'Egreso caja #{egreso.id}')[:120]
+            try:
+                detalle = (egreso.detalle_libre_para_liquidacion_propietario() or '').strip()
+            except Exception:
+                detalle = ''
+            if not detalle:
+                try:
+                    detalle = (egreso.listado_detalle_observacion or '').strip()
+                except Exception:
+                    detalle = ''
+
+            fecha = egreso.fecha
+            fecha_disp = '—'
+            if fecha:
+                try:
+                    if timezone.is_aware(fecha):
+                        fecha = timezone.localtime(fecha)
+                    fecha_disp = fecha.strftime('%d/%m/%Y')
+                except Exception:
+                    fecha_disp = '—'
+
+            # Recibo de cobro desde el marker cobrado_inquilino_movimiento:#ID
+            recibo = '—'
+            url_recibo = ''
+            fecha_cobro = fecha_disp
+            blob = f'{egreso.concepto_detalle or ""}\n{egreso.concepto or ""}'
+            m = re.search(
+                rf'{re.escape(MARKER_COBRADO_INQUILINO)}#?\s*(\d+)',
+                blob,
+                re.I,
+            )
+            if m:
+                try:
+                    mid = int(m.group(1))
+                    mov_cobro = (
+                        MovimientoCaja.objects.filter(id=mid)
+                        .only('id', 'numero_liquidacion', 'fecha', 'tipo')
+                        .first()
+                    )
+                    if mov_cobro:
+                        recibo = (
+                            getattr(mov_cobro, 'comprobante_listado', None)
+                            or (mov_cobro.numero_liquidacion or '').strip()
+                            or f'Mov #{mov_cobro.id}'
+                        )
+                        try:
+                            from django.urls import reverse
+
+                            url_recibo = reverse(
+                                'inmobiliaria:ver_recibo_movimiento', args=[mov_cobro.id]
+                            )
+                        except Exception:
+                            url_recibo = ''
+                        if mov_cobro.fecha:
+                            try:
+                                fc = mov_cobro.fecha
+                                if timezone.is_aware(fc):
+                                    fc = timezone.localtime(fc)
+                                fecha_cobro = fc.strftime('%d/%m/%Y')
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+
+            out.append({
+                'movimiento_id': egreso.id,
+                'concepto_id': cid,
+                'nombre': nombre[:120],
+                'detalle': detalle[:400],
+                'monto': float(monto.quantize(Decimal('0.01'))),
+                'moneda': 'ARS',
+                'fecha_display': fecha_disp,
+                'fecha_cobro': fecha_cobro,
+                'recibo': str(recibo),
+                'url_recibo': url_recibo,
+            })
+        except Exception:
+            logger.exception(
+                '_egresos_caja_cobrados_inquilino: egreso_id=%s',
+                getattr(egreso, 'id', None),
+            )
+            continue
+    return out
+
+
 def _descartar_egreso_pendiente_inquilino(egreso_id, sucursal, usuario=None):
     """
     Marca un egreso de caja para que no vuelva a proponerse como cobro al inquilino.

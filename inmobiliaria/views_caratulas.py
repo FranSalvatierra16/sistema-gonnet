@@ -5179,10 +5179,15 @@ def _url_cobrar_observaciones_contrato(contrato, cuotas_list):
 
 def _adjuntar_observaciones_a_cuotas(contrato, cuotas_list):
     """
-    Lista única de observaciones del contrato (pendientes + cobradas).
-    Incluye detalle de cobranza: fecha cobro, N° recibo, cuota donde se cobró.
+    Lista única de gastos a cobrar al inquilino (pendientes + cobrados):
+    - ObservacionCobroInquilino (cargadas en el modal)
+    - Egresos de caja a cargo del inquilino (pendientes y ya cobrados en recibo)
     """
     from django.urls import reverse
+    from inmobiliaria.views import (
+        _egresos_caja_cobrados_inquilino,
+        _egresos_caja_pendientes_inquilino,
+    )
 
     items = []
     pendientes_count = 0
@@ -5292,6 +5297,7 @@ def _adjuntar_observaciones_a_cuotas(contrato, cuotas_list):
 
         items.append({
             'id': o.id,
+            'origen': 'observacion',
             'nombre': (o.concepto_nombre or o.concepto_caja_id or '')[:120],
             'detalle': o.detalle or '',
             'monto': float(monto),
@@ -5309,6 +5315,72 @@ def _adjuntar_observaciones_a_cuotas(contrato, cuotas_list):
             'cuota_gasto': cuota_gasto,
             'cobros': cobros,
         })
+
+    # Egresos de caja a cargo del inquilino (misma fuente que «Ir a cobrar»).
+    prop = getattr(contrato, 'propiedad', None)
+    suc = getattr(contrato, 'sucursal', None)
+    if prop and suc:
+        try:
+            for g in _egresos_caja_pendientes_inquilino(prop, suc):
+                pendientes_count += 1
+                monto = float(g.get('monto') or 0)
+                items.append({
+                    'id': f"egreso_{g.get('movimiento_id')}",
+                    'origen': 'egreso_caja',
+                    'movimiento_id': g.get('movimiento_id'),
+                    'nombre': (g.get('nombre') or 'Egreso caja')[:120],
+                    'detalle': g.get('detalle') or '',
+                    'monto': monto,
+                    'monto_cobrado': 0.0,
+                    'saldo': monto,
+                    'es_parcial': False,
+                    'moneda': g.get('moneda') or 'ARS',
+                    'estado': 'pendiente',
+                    'cobrada': False,
+                    'fecha': g.get('fecha_display') or '—',
+                    'cuota_gasto': '—',
+                    'cobros': [],
+                })
+        except Exception:
+            logger.exception(
+                '_adjuntar_observaciones: egresos pendientes contrato=%s',
+                getattr(contrato, 'id', None),
+            )
+        try:
+            for g in _egresos_caja_cobrados_inquilino(prop, suc):
+                monto = float(g.get('monto') or 0)
+                cobros = []
+                if g.get('recibo') or g.get('url_recibo') or g.get('fecha_cobro'):
+                    cobros.append({
+                        'fecha': g.get('fecha_cobro') or g.get('fecha_display') or '—',
+                        'recibo': g.get('recibo') or '—',
+                        'url_recibo': g.get('url_recibo') or '',
+                        'cuota': '—',
+                        'monto': monto,
+                    })
+                items.append({
+                    'id': f"egreso_{g.get('movimiento_id')}",
+                    'origen': 'egreso_caja',
+                    'movimiento_id': g.get('movimiento_id'),
+                    'nombre': (g.get('nombre') or 'Egreso caja')[:120],
+                    'detalle': g.get('detalle') or '',
+                    'monto': monto,
+                    'monto_cobrado': monto,
+                    'saldo': 0.0,
+                    'es_parcial': False,
+                    'moneda': g.get('moneda') or 'ARS',
+                    'estado': 'cobrado',
+                    'cobrada': True,
+                    'fecha': g.get('fecha_display') or '—',
+                    'cuota_gasto': '—',
+                    'cobros': cobros,
+                })
+        except Exception:
+            logger.exception(
+                '_adjuntar_observaciones: egresos cobrados contrato=%s',
+                getattr(contrato, 'id', None),
+            )
+
     for c in cuotas_list or []:
         c.observaciones_pendientes = []
         c.obs_pendientes_count = 0

@@ -385,9 +385,12 @@
             } else {
                 estadoTxt = '<span class="badge bg-warning text-dark">Pendiente</span>';
             }
+            var puedeBorrar = !cobrada && (o.origen === 'observacion' || (typeof o.id === 'number') || /^\d+$/.test(String(o.id || '')));
             var accion = cobrada
                 ? '<span class="text-muted small">—</span>'
-                : '<button type="button" class="btn btn-sm btn-outline-danger btn-del-obs" data-obs-id="' + o.id + '" title="Eliminar"><i class="fas fa-trash"></i></button>';
+                : (puedeBorrar
+                    ? '<button type="button" class="btn btn-sm btn-outline-danger btn-del-obs" data-obs-id="' + o.id + '" title="Eliminar"><i class="fas fa-trash"></i></button>'
+                    : '<span class="text-muted small" title="Egreso de caja">caja</span>');
             var montoCobrado = Number(o.monto_cobrado || 0);
             var saldo = (o.saldo != null && o.saldo !== undefined)
                 ? Number(o.saldo)
@@ -626,7 +629,16 @@
         var fechaInp = document.getElementById('modalObsFecha');
         if (fechaInp) fechaInp.value = hoyISO();
         limpiarConcepto();
-        activarFiltro('pendientes');
+        var hayPend = observaciones.some(function (o) {
+            return !(o.cobrada || o.estado === 'cobrado');
+        });
+        var hayCob = observaciones.some(function (o) {
+            return !!(o.cobrada || o.estado === 'cobrado');
+        });
+        // Si solo hay cobrados, abrir en Cobrados para que no parezca vacío.
+        if (!hayPend && hayCob) activarFiltro('cobrados');
+        else if (hayPend) activarFiltro('pendientes');
+        else activarFiltro('todos');
     });
 
     initTooltipObs();
