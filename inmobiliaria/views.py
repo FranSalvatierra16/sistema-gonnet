@@ -8448,6 +8448,9 @@ def procesar_movimiento_reserva(request):
                 cuentas_ids=[c.id for c in cuentas_bancarias],
             )
             transferencias_con_monto = [t for t in transferencias_detalle if t['monto'] > 0]
+            err_tr = _error_transferencias_sin_destino(transferencias_con_monto)
+            if err_tr:
+                return JsonResponse({'success': False, 'error': err_tr})
 
             montos_cuentas_bancarias = {}
             monto_deposito_total = Decimal('0')
@@ -16228,6 +16231,32 @@ def _aplicar_cupones_tarjeta_a_movimiento(movimiento, request, monto_tarjeta_act
     return []
 
 
+def _error_transferencias_sin_destino(transferencias_detalle, monto_deposito=None):
+    """
+    Si hay importe de transferencia/depósito, cada cupón debe tener cuenta (banco).
+    Devuelve mensaje de error o None.
+    """
+    con_monto = [
+        t for t in (transferencias_detalle or [])
+        if Decimal(str(t.get('monto') or 0)) > 0
+    ]
+    msg = (
+        'Con importe en transferencia tenés que elegir una cuenta (banco) en cada cupón. '
+        'Configurá cuentas en Caja → Cuentas bancarias si no aparece ninguna.'
+    )
+    if con_monto:
+        if any(not (t.get('destino') or '').strip() for t in con_monto):
+            return msg
+        return None
+    try:
+        dep = Decimal(str(monto_deposito or 0))
+    except (InvalidOperation, TypeError, ValueError):
+        dep = Decimal('0')
+    if dep > 0:
+        return msg
+    return None
+
+
 def _parse_transferencias_movimiento_post(request, cuentas_ids=None):
     """
     Lee transferencias/cupones múltiples del POST
@@ -16734,18 +16763,24 @@ def nuevo_movimiento(request, numero_caja=None):
                 transferencias_detalle = _aplicar_transferencias_a_movimiento(
                     movimiento, request, cuentas_bancarias=cuentas_bancarias
                 )
-                if movimiento.monto_deposito and float(movimiento.monto_deposito) > 0:
-                    sin_destino = [
-                        t for t in transferencias_detalle
-                        if t['monto'] > 0 and not (t.get('destino') or '').strip()
-                    ]
-                    if sin_destino or not (movimiento.destino_deposito or '').strip():
-                        messages.error(
-                            request,
-                            'Con importe en transferencia tenés que elegir una cuenta en cada cupón. '
-                            'Configurá cuentas en Caja → Cuentas bancarias si no aparece ninguna.',
-                        )
-                        return render(request, 'inmobiliaria/caja/nuevo_movimiento.html', _ctx_nuevo_movimiento())
+                err_tr = _error_transferencias_sin_destino(
+                    transferencias_detalle,
+                    monto_deposito=movimiento.monto_deposito,
+                )
+                if err_tr or (
+                    movimiento.monto_deposito
+                    and float(movimiento.monto_deposito) > 0
+                    and not (movimiento.destino_deposito or '').strip()
+                ):
+                    messages.error(
+                        request,
+                        err_tr
+                        or (
+                            'Con importe en transferencia tenés que elegir una cuenta (banco) en cada cupón. '
+                            'Configurá cuentas en Caja → Cuentas bancarias si no aparece ninguna.'
+                        ),
+                    )
+                    return render(request, 'inmobiliaria/caja/nuevo_movimiento.html', _ctx_nuevo_movimiento())
             else:
                 movimiento.destino_deposito = None
                 movimiento.fecha_transferencia = None
@@ -38514,11 +38549,9 @@ def _medios_pago_liquidacion_desde_post(request):
     if con_monto_tr:
         monto_deposito = sum((t['monto'] for t in con_monto_tr), Decimal('0'))
         destinos = {(t.get('destino') or '').strip() for t in con_monto_tr if (t.get('destino') or '').strip()}
-        if any(not (t.get('destino') or '').strip() for t in con_monto_tr):
-            raise ValueError(
-                'Con importe en depósito/transferencia tenés que elegir una cuenta en cada cupón. '
-                'Configurá cuentas en Caja → Cuentas bancarias si no aparece ninguna.'
-            )
+        err_tr = _error_transferencias_sin_destino(con_monto_tr)
+        if err_tr:
+            raise ValueError(err_tr)
         if len(destinos) > 1:
             destino_deposito = 'mixto'
         else:

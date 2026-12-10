@@ -3158,6 +3158,36 @@ $(document).ready(function() {
         } else {
             $('#clasificacion_libro').val('');
         }
+        // Transferencia con monto: cada cupón debe tener cuenta (banco).
+        if (moneda !== 'USD') {
+            var depTotal = 0;
+            var cuponSinCuenta = false;
+            var hayCupones = false;
+            $('#lista_transferencias_movimiento .fila-transferencia').each(function() {
+                var m = parseMontoLocal($(this).find('.transferencia-monto').val());
+                var dest = ($(this).find('[name="transferencia_item_destino"]').val() || '').trim();
+                if (m > 0) {
+                    hayCupones = true;
+                    depTotal += m;
+                    if (!dest) {
+                        cuponSinCuenta = true;
+                        $(this).find('[name="transferencia_item_destino"]').addClass('is-invalid');
+                    } else {
+                        $(this).find('[name="transferencia_item_destino"]').removeClass('is-invalid');
+                    }
+                }
+            });
+            if (!hayCupones) {
+                depTotal = parseMontoLocal($('input[name="monto_deposito"]').val());
+            }
+            if (depTotal > 0 && (cuponSinCuenta || !hayCupones)) {
+                e.preventDefault();
+                alert('Con transferencia tenés que elegir el banco/cuenta en cada cupón.');
+                enviandoMovimientoCaja = false;
+                $('#btn_guardar_movimiento').prop('disabled', false).html('<i class="fas fa-save"></i> Guardar movimiento');
+                return false;
+            }
+        }
         if (enviandoMovimientoCaja) {
             e.preventDefault();
             return false;

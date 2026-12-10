@@ -393,6 +393,28 @@ function procesarMovimiento() {
         alert('❌ Sin cobro no se puede crear una operación. Si no entra plata, dejá la reserva como «Reservado».');
         return;
     }
+
+    // Transferencia con monto: cada cupón debe tener cuenta (banco) elegida.
+    let cuponSinCuenta = false;
+    let hayTransferenciaConMonto = false;
+    document.querySelectorAll('#lista_transferencias_reserva .fila-transferencia').forEach(fila => {
+        const montoEl = fila.querySelector('[name="transferencia_item_monto"]');
+        const destEl = fila.querySelector('[name="transferencia_item_destino"]');
+        const monto = parseDecimalMontoJS(montoEl ? (montoEl.value || '0') : '0');
+        if (monto > 0) {
+            hayTransferenciaConMonto = true;
+            if (!destEl || !(destEl.value || '').trim()) {
+                cuponSinCuenta = true;
+                if (destEl) destEl.classList.add('is-invalid');
+            } else if (destEl) {
+                destEl.classList.remove('is-invalid');
+            }
+        }
+    });
+    if (hayTransferenciaConMonto && cuponSinCuenta) {
+        alert('Con transferencia tenés que elegir el banco/cuenta en cada cupón.');
+        return;
+    }
     
     // Enviar formulario via AJAX para manejar la respuesta JSON
     const form = document.getElementById('formProcesarMovimiento');
