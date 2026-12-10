@@ -355,7 +355,7 @@ function formatearNumeroEnTiempoReal(input) {
 }
 
 // Función para mostrar el modal de contrato de invierno
-function mostrarModalContratoInvierno(propiedadId, direccion, sucursal, precioMensual, precioExpensas) {
+function mostrarModalContratoInvierno(propiedadId, direccion, sucursal, precioMensual, precioExpensas, fechaInicio, fechaFin) {
     // Llenar los campos del modal
     document.getElementById('propiedad_id_invierno').value = propiedadId;
     document.getElementById('modal_ficha_invierno').textContent = propiedadId;
@@ -372,10 +372,12 @@ function mostrarModalContratoInvierno(propiedadId, direccion, sucursal, precioMe
     const hoy = new Date().toISOString().split('T')[0];
     document.getElementById('fecha_operacion_invierno').value = hoy;
     
-    // Establecer fechas de inicio y fin para invierno (marzo al 15 de diciembre del año actual)
+    // Usar período de la ficha (año que viene); fallback marzo–15/12 del año actual.
     const añoActual = new Date().getFullYear();
-    document.getElementById('fecha_inicio_invierno_modal').value = añoActual + '-03-01';
-    document.getElementById('fecha_fin_invierno_modal').value = añoActual + '-12-15';
+    const ini = (fechaInicio || '').trim();
+    const fin = (fechaFin || '').trim();
+    document.getElementById('fecha_inicio_invierno_modal').value = ini || (añoActual + '-03-01');
+    document.getElementById('fecha_fin_invierno_modal').value = fin || (añoActual + '-12-15');
     
     // Limpiar inquilinos y garantes
     inquilinosSeleccionadosInvierno = [];

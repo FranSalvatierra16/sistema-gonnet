@@ -12828,6 +12828,16 @@ def reactivar_propiedad_invierno(request, propiedad_id):
             return redirect('inmobiliaria:propiedad_detalle', propiedad_id=propiedad_id)
 
         info_invierno, created = AlquilerInvierno.objects.get_or_create(propiedad=propiedad)
+        hoy = timezone.localdate()
+        if not info_invierno.fecha_fin or info_invierno.fecha_fin < hoy:
+            error = (
+                'Para reactivar invierno tenés que cargar el período del año nuevo '
+                '(fecha desde / hasta). Usá «Disponibilidad masiva» o la ficha de la propiedad.'
+            )
+            if es_ajax:
+                return JsonResponse({'success': False, 'error': error})
+            messages.error(request, error)
+            return redirect('inmobiliaria:propiedad_detalle', propiedad_id=propiedad_id)
         info_invierno.disponible = True
         info_invierno.estado = 'disponible'
         info_invierno.save()
@@ -13257,6 +13267,7 @@ def alquileres_invierno(request):
         'ver_todas': ver_todas,
         'total_disponibles_invierno': total_disponibles_invierno,
         'total_reservados_invierno': total_reservados_invierno,
+        'hoy': hoy,
     }
     return render(request, 'inmobiliaria/propiedades/alquileres_invierno.html', context)
 
@@ -13318,8 +13329,18 @@ def invierno_disponibilidad_masiva(request):
                 propiedad.save(update_fields=['habilitar_invierno'])
                 info_invierno, created = AlquilerInvierno.objects.get_or_create(propiedad=propiedad)
                 info_invierno.disponible = True
-                # Si estaba reservado/ocupado y renuevan período, no pisar estado comercial.
-                if (info_invierno.estado or '') not in ('reservado', 'ocupado'):
+                # Temporada nueva (año que viene): quedan listadas para ir reservando.
+                # Solo se conserva reservado/ocupado si ya hay contrato invierno que solapa el período.
+                tiene_contrato_nuevo = ContratoAlquiler.objects.filter(
+                    propiedad=propiedad,
+                    duracion_meses=9,
+                    estado__in=('reservado', 'activo'),
+                    fecha_inicio__lte=fecha_fin,
+                    fecha_fin__gte=fecha_inicio,
+                ).exists()
+                if not tiene_contrato_nuevo:
+                    info_invierno.estado = 'disponible'
+                elif (info_invierno.estado or '') not in ('reservado', 'ocupado'):
                     info_invierno.estado = 'disponible'
                 info_invierno.fecha_inicio = fecha_inicio
                 info_invierno.fecha_fin = fecha_fin
