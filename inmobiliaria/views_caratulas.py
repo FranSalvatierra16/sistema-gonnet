@@ -5177,11 +5177,20 @@ def _url_cobrar_observaciones_contrato(contrato, cuotas_list):
     return reverse('inmobiliaria:crear_pago_cuota_operacion', args=[elegida.id]) + '?solo_servicios=1'
 
 
+def _texto_parece_devolucion_deposito(texto: str) -> bool:
+    """True si el texto parece una devolución de depósito (no va en Observaciones)."""
+    t = (texto or '').lower()
+    if 'devoluc' not in t:
+        return False
+    return any(x in t for x in ('deposit', 'depósit', 'garant', 'ddg'))
+
+
 def _adjuntar_observaciones_a_cuotas(contrato, cuotas_list):
     """
-    Lista única de gastos a cobrar al inquilino (pendientes + cobrados):
-    - ObservacionCobroInquilino (cargadas en el modal)
+    Lista única de impuestos/gastos a cobrar al inquilino (pendientes + cobrados):
+    - ObservacionCobroInquilino (cargadas a mano en el modal)
     - Egresos de caja a cargo del inquilino (pendientes y ya cobrados en recibo)
+    No incluye devolución de depósito.
     """
     from django.urls import reverse
     from inmobiliaria.views import (
@@ -5204,6 +5213,10 @@ def _adjuntar_observaciones_a_cuotas(contrato, cuotas_list):
         .order_by('creado_en', 'id')
     )
     for o in qs:
+        nombre_obs = (o.concepto_nombre or o.concepto_caja_id or '')[:120]
+        detalle_obs = o.detalle or ''
+        if _texto_parece_devolucion_deposito(f'{nombre_obs} {detalle_obs}'):
+            continue
         cobrada = o.estado == ObservacionCobroInquilino.ESTADO_COBRADO
         if not cobrada:
             pendientes_count += 1
@@ -5298,8 +5311,8 @@ def _adjuntar_observaciones_a_cuotas(contrato, cuotas_list):
         items.append({
             'id': o.id,
             'origen': 'observacion',
-            'nombre': (o.concepto_nombre or o.concepto_caja_id or '')[:120],
-            'detalle': o.detalle or '',
+            'nombre': nombre_obs,
+            'detalle': detalle_obs,
             'monto': float(monto),
             'monto_cobrado': float(monto_cobrado),
             'saldo': float(saldo),

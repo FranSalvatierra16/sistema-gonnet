@@ -33794,9 +33794,43 @@ def _monto_cargo_inquilino_egreso_caja(egreso) -> Decimal:
     return Decimal(str(getattr(egreso, 'monto_dolares', 0) or 0)).quantize(Decimal('0.01'))
 
 
+def _egreso_excluido_observaciones_inquilino(egreso) -> bool:
+    """
+    True si el egreso no debe listarse en Observaciones / cobrar pendientes.
+    Devolución de depósito (DDG) no es un impuesto a cobrar al inquilino.
+    """
+    try:
+        if _movimiento_es_devolucion_deposito_caja(egreso):
+            return True
+    except Exception:
+        pass
+    try:
+        from inmobiliaria.caja_devolucion_deposito import (
+            CONCEPTO_DEVOLUCION_DEPOSITO_ID,
+            es_concepto_devolucion_deposito,
+        )
+
+        cid = ''
+        try:
+            cid = (egreso.concepto_catalogo_id() or '').strip()
+        except Exception:
+            cid = ''
+        nombre = (getattr(egreso, 'nombre_concepto_catalogo', None) or '') or (
+            getattr(egreso, 'concepto', None) or ''
+        )
+        if str(cid) == CONCEPTO_DEVOLUCION_DEPOSITO_ID:
+            return True
+        if es_concepto_devolucion_deposito(concepto_id=cid, nombre=nombre):
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def _egresos_caja_pendientes_inquilino(propiedad, sucursal):
     """
-    Egresos de caja a cargo del inquilino aún no cobrados en un recibo de cuota.
+    Egresos de caja a cargo del inquilino aún no cobrados en un recibo de cuota
+    (impuestos/servicios a cobrar; no incluye devolución de depósito).
 
     Incluye:
     - a_descontar = inquilino (todo el egreso),
@@ -33822,6 +33856,7 @@ def _egresos_caja_pendientes_inquilino(propiedad, sucursal):
             .exclude(concepto_detalle__icontains=MARKER_DESCARTADO_COBRO_INQUILINO)
             .exclude(concepto__icontains=MARKER_DESCARTADO_COBRO_INQUILINO)
             .exclude(concepto__icontains='Liquidación Propietario')
+            .exclude(_q_movimientos_devolucion_deposito_caja())
             .order_by('-fecha', '-id')
         )
         egresos_list = list(egresos[:200])
@@ -33837,6 +33872,8 @@ def _egresos_caja_pendientes_inquilino(propiedad, sucursal):
     out = []
     for egreso in egresos_list:
         try:
+            if _egreso_excluido_observaciones_inquilino(egreso):
+                continue
             monto = _monto_cargo_inquilino_egreso_caja(egreso)
             if monto <= 0:
                 continue
@@ -33933,7 +33970,7 @@ def _marcar_egresos_inquilino_cobrados(egreso_ids, movimiento_ingreso, sucursal)
 def _egresos_caja_cobrados_inquilino(propiedad, sucursal):
     """
     Egresos a cargo del inquilino ya marcados como cobrados en un recibo de cuota.
-    Para listarlos en el modal Observaciones → Cobrados.
+    Para listarlos en el modal Observaciones → Cobrados (sin devolución de depósito).
     """
     if not propiedad or not sucursal:
         return []
@@ -33952,6 +33989,7 @@ def _egresos_caja_cobrados_inquilino(propiedad, sucursal):
                 | Q(concepto__icontains=MARKER_COBRADO_INQUILINO)
             )
             .exclude(concepto__icontains='Liquidación Propietario')
+            .exclude(_q_movimientos_devolucion_deposito_caja())
             .order_by('-fecha', '-id')
         )
         egresos_list = list(egresos[:200])
@@ -33967,6 +34005,8 @@ def _egresos_caja_cobrados_inquilino(propiedad, sucursal):
     out = []
     for egreso in egresos_list:
         try:
+            if _egreso_excluido_observaciones_inquilino(egreso):
+                continue
             monto = _monto_cargo_inquilino_egreso_caja(egreso)
             if monto <= 0:
                 continue
