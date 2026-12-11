@@ -36369,20 +36369,21 @@ def _context_liquidacion_cobranzas(liquidacion, request=None):
     if propietario:
         titular = (propietario.cuenta_titular or '').strip()
         banco = (propietario.cuenta_banco or '').strip()
-        # «N de cta o Cbu»: número de cuenta / CBU numérico — nunca el alias (ej. POLEAS.TEXTO.BALCON).
+        # CBU y N° de cuenta van por separado en la liquidación impresa.
+        cbu = (getattr(propietario, 'cuenta_cbu_alias', None) or '').strip()
         numero = (getattr(propietario, 'cuenta_numero', None) or '').strip()
-        legacy = (getattr(propietario, 'cuenta_bancaria', None) or '').strip()
-        alias_o_cbu = (getattr(propietario, 'cuenta_cbu_alias', None) or '').strip()
-        cuenta_cbu = numero or legacy
-        if not cuenta_cbu and alias_o_cbu:
-            solo_digitos = ''.join(ch for ch in alias_o_cbu if ch.isdigit())
-            # CBU/CVU típicos: ≥20 dígitos; un alias con letras/puntos no se imprime acá.
-            if len(solo_digitos) >= 20 and solo_digitos == alias_o_cbu.replace(' ', '').replace('-', ''):
-                cuenta_cbu = alias_o_cbu
+        if not numero:
+            # Legacy: solo si no hay campos nuevos y el resumen parece un nro. de cuenta corto.
+            legacy = (getattr(propietario, 'cuenta_bancaria', None) or '').strip()
+            if legacy and ' · ' not in legacy and not cbu:
+                numero = legacy
         datos_pago = {
             'titular': titular.upper() if titular else '',
             'banco': banco.upper() if banco else '',
-            'cuenta_cbu': cuenta_cbu.upper() if cuenta_cbu else '',
+            'cbu': cbu.upper() if cbu else '',
+            'numero_cuenta': numero.upper() if numero else '',
+            # Compat: algunos templates viejos miraban cuenta_cbu.
+            'cuenta_cbu': numero.upper() if numero else (cbu.upper() if cbu else ''),
         }
 
     fpago_parts = []
@@ -36390,8 +36391,10 @@ def _context_liquidacion_cobranzas(liquidacion, request=None):
         fpago_parts.append(f"TIT. {datos_pago['titular']}")
     if datos_pago.get('banco'):
         fpago_parts.append(f"BCO. {datos_pago['banco']}")
-    if datos_pago.get('cuenta_cbu'):
-        fpago_parts.append(f"NRO.{datos_pago['cuenta_cbu']}")
+    if datos_pago.get('cbu'):
+        fpago_parts.append(f"CBU {datos_pago['cbu']}")
+    if datos_pago.get('numero_cuenta'):
+        fpago_parts.append(f"CTA. {datos_pago['numero_cuenta']}")
 
     sucursal = liquidacion.sucursal
     volver_url = None

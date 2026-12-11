@@ -39,7 +39,7 @@
             <span><strong>Locación mensual:</strong> {{ locacion_mensual|format_importe_moneda:moneda_liquidacion }}</span>
         </div>
         {% endif %}
-        {% if datos_pago.titular or datos_pago.banco or datos_pago.cuenta_cbu %}
+        {% if datos_pago.titular or datos_pago.banco or datos_pago.cbu or datos_pago.numero_cuenta %}
         <div class="liq-cobranzas-meta liq-cobranzas-datos-pago">
             {% if datos_pago.titular %}
             <span><strong>Tit:</strong> {{ datos_pago.titular }}</span>
@@ -47,8 +47,11 @@
             {% if datos_pago.banco %}
             <span><strong>Bco:</strong> {{ datos_pago.banco }}</span>
             {% endif %}
-            {% if datos_pago.cuenta_cbu %}
-            <span><strong>N de cta o Cbu:</strong> {{ datos_pago.cuenta_cbu }}</span>
+            {% if datos_pago.cbu %}
+            <span><strong>CBU:</strong> {{ datos_pago.cbu }}</span>
+            {% endif %}
+            {% if datos_pago.numero_cuenta %}
+            <span><strong>N de Cuenta:</strong> {{ datos_pago.numero_cuenta }}</span>
             {% endif %}
         </div>
         {% elif forma_pago %}
