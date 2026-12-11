@@ -28937,15 +28937,47 @@ def detalles_operacion_reserva(request, reserva_id):
             'fecha_fin_original': reserva.fecha_fin_original.strftime('%d/%m/%Y') if reserva.fecha_fin_original else None,
         }
         
-        # Debug: Log para verificar qué se está enviando
-        import logging
-        logger = logging.getLogger(__name__)
-        logger.info(f"DEBUG detalles_operacion_reserva {reserva_id}: cliente_nombre={cliente_nombre}, cliente_celular={cliente_celular}")
-        
+        # Resumen de liquidación (misma tabla que en la carátula).
+        resumen_liquidacion = {'tiene_datos': False}
+        try:
+            from inmobiliaria.views_caratulas import _ctx_liquidacion_operacion
+
+            ctx_liq = _ctx_liquidacion_operacion(reserva=reserva)
+            rl = ctx_liq.get('resumen_liquidacion') or {}
+            if rl.get('tiene_datos'):
+                def _f(v):
+                    try:
+                        return float(Decimal(str(v or 0)))
+                    except Exception:
+                        return 0.0
+
+                resumen_liquidacion = {
+                    'tiene_datos': True,
+                    'desde_liquidacion': bool(rl.get('desde_liquidacion')),
+                    'liquidacion_id': rl.get('liquidacion_id'),
+                    'estado_liquidacion': rl.get('estado_liquidacion'),
+                    'liquidacion_completa': bool(rl.get('liquidacion_completa')),
+                    'tiene_liquidaciones': bool(rl.get('tiene_liquidaciones')),
+                    'moneda': rl.get('moneda') or (getattr(reserva, 'moneda', None) or 'ARS'),
+                    'monto_total': _f(rl.get('monto_total')),
+                    'monto_propietario': _f(rl.get('monto_propietario')),
+                    'monto_inmobiliaria': _f(rl.get('monto_inmobiliaria')),
+                    'monto_cochera': _f(rl.get('monto_cochera')),
+                    'monto_fondo': _f(rl.get('monto_fondo')),
+                    'monto_propietario_liquidado': _f(rl.get('monto_propietario_liquidado')),
+                    'monto_propietario_pendiente': _f(rl.get('monto_propietario_pendiente')),
+                }
+        except Exception:
+            logger.exception(
+                'detalles_operacion_reserva: no se pudo armar resumen_liquidacion reserva=%s',
+                reserva_id,
+            )
+
         return JsonResponse({
             'success': True,
             'operacion': operacion_data,
-            'reserva': reserva_data
+            'reserva': reserva_data,
+            'resumen_liquidacion': resumen_liquidacion,
         })
         
     except Exception as e:
