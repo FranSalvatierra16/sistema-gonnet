@@ -1842,6 +1842,68 @@ def largo_plazo_bloquea_invierno(propiedad):
     return False
 
 
+def _hay_contrato_invierno_vigente(propiedad, *, excluir_contrato_id=None):
+    from inmobiliaria.models.contrato import ContratoAlquiler
+
+    qs = ContratoAlquiler.objects.filter(
+        propiedad=propiedad,
+        estado__in=('activo', 'reservado'),
+    )
+    if excluir_contrato_id:
+        qs = qs.exclude(pk=excluir_contrato_id)
+    for contrato in qs:
+        if _contrato_alquiler_es_invierno(contrato):
+            return True
+    return False
+
+
+def liberar_info_invierno_si_sin_contrato_vigente(propiedad, *, excluir_contrato_id=None):
+    """
+    Si no queda contrato de invierno activo/reservado, deja la ficha en disponible.
+    Conserva las fechas de temporada para poder seguir ofreciendo el período.
+    """
+    if _hay_contrato_invierno_vigente(propiedad, excluir_contrato_id=excluir_contrato_id):
+        return False
+
+    try:
+        info_inv = propiedad.info_invierno
+    except AlquilerInvierno.DoesNotExist:
+        return False
+
+    if info_inv.estado == 'disponible':
+        reactivar_24_meses_si_invierno_libre(propiedad)
+        return False
+
+    info_inv.estado = 'disponible'
+    info_inv.save(update_fields=['estado'])
+    try:
+        del propiedad.__dict__['info_invierno']
+    except KeyError:
+        pass
+    reactivar_24_meses_si_invierno_libre(propiedad)
+    return True
+
+
+def sincronizar_fichas_invierno_liberadas(*, sucursal=None):
+    """
+    Finaliza contratos de invierno vencidos y pasa a disponible las fichas
+    que quedaron ocupadas/reservadas sin operación vigente.
+    """
+    from inmobiliaria.models.contrato import ContratoAlquiler
+
+    ContratoAlquiler.finalizar_vencidos(sucursal=sucursal)
+    qs = AlquilerInvierno.objects.filter(
+        estado__in=('ocupado', 'reservado'),
+    ).select_related('propiedad')
+    if sucursal is not None:
+        qs = qs.filter(propiedad__sucursal=sucursal)
+    liberadas = 0
+    for info in qs:
+        if liberar_info_invierno_si_sin_contrato_vigente(info.propiedad):
+            liberadas += 1
+    return liberadas
+
+
 def liberar_info_meses_si_sin_contrato_vigente(propiedad, *, excluir_contrato_id=None):
     """
     Si no queda contrato 24 meses activo/reservado, deja la ficha lista para ofrecer

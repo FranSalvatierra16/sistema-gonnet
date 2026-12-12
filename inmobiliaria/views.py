@@ -3995,19 +3995,24 @@ def propiedad_detalle(request, propiedad_id):
         info_meses = None
 
     # Contratos vencidos → finalizado y liberar ficha si no queda otro vigente.
-    contratos_24_abiertos = list(
+    contratos_abiertos = list(
         ContratoAlquiler.objects.filter(
             propiedad=propiedad,
             estado__in=['activo', 'reservado'],
         )
-        .exclude(duracion_meses=9)
         .select_related('inquilino')
         .order_by('fecha_inicio', 'id')
     )
-    liberada_por_fin = False
-    for c in list(contratos_24_abiertos):
-        if c.finalizar_si_vencido():
-            liberada_por_fin = True
+    for c in list(contratos_abiertos):
+        c.finalizar_si_vencido()
+    contratos_24_abiertos = [
+        c for c in contratos_abiertos
+        if c.estado in ('activo', 'reservado') and int(c.duracion_meses or 0) != 9
+    ]
+    liberada_por_fin = any(
+        c.estado == 'finalizado' and int(c.duracion_meses or 0) != 9
+        for c in contratos_abiertos
+    )
     if liberada_por_fin and info_meses:
         try:
             del propiedad.__dict__['info_meses']
@@ -4097,6 +4102,37 @@ def propiedad_detalle(request, propiedad_id):
         info_invierno = propiedad.info_invierno
     except:
         info_invierno = None
+
+    contratos_invierno_vigentes = [
+        c for c in ContratoAlquiler.objects.filter(
+            propiedad=propiedad,
+            estado__in=('activo', 'reservado'),
+        )
+        if c.es_contrato_invierno() or int(c.duracion_meses or 0) == 9
+    ]
+    if (
+        info_invierno
+        and info_invierno.estado in ('ocupado', 'reservado')
+        and not contratos_invierno_vigentes
+    ):
+        from inmobiliaria.models.propiedad import (
+            liberar_info_invierno_si_sin_contrato_vigente,
+        )
+
+        if liberar_info_invierno_si_sin_contrato_vigente(propiedad):
+            try:
+                del propiedad.__dict__['info_invierno']
+            except KeyError:
+                pass
+            try:
+                info_invierno = propiedad.info_invierno
+            except Exception:
+                pass
+            messages.info(
+                request,
+                'El contrato de invierno anterior está finalizado: la propiedad quedó '
+                'disponible para volver a ofrecer.',
+            )
 
     # Disponibilidades manuales relevantes para 24 meses (pestaña meses)
     disponibilidades_list = list(disponibilidades)
@@ -13165,6 +13201,11 @@ def alquileres_invierno(request):
     ver_todas = request.GET.get('ver_todas') == '1'
     hoy = timezone.localdate()
 
+    from inmobiliaria.models.propiedad import sincronizar_fichas_invierno_liberadas
+
+    sucursal_heal = None if ver_todas else getattr(request.user, 'sucursal', None)
+    sincronizar_fichas_invierno_liberadas(sucursal=sucursal_heal)
+
     q_sucursales_colon_corrientes = Q(sucursal__nombre__icontains='colon') | Q(sucursal__nombre__icontains='corrientes')
     # Solo temporada vigente: disponible y (sin fecha fin legacy o fecha fin >= hoy).
     q_periodo_vigente = Q(info_invierno__fecha_fin__isnull=True) | Q(info_invierno__fecha_fin__gte=hoy)
@@ -13282,6 +13323,9 @@ def invierno_disponibilidad_masiva(request):
     sucursal = request.user.sucursal
     hoy = timezone.localdate()
     _desactivar_alquileres_invierno_vencidos()
+    from inmobiliaria.models.propiedad import sincronizar_fichas_invierno_liberadas
+
+    sincronizar_fichas_invierno_liberadas(sucursal=sucursal)
 
     if request.method == 'POST':
         propiedad_ids = request.POST.getlist('propiedades[]')
@@ -26168,34 +26212,36 @@ def cancelar_contrato(request, contrato_id):
         from inmobiliaria.models.comision import revertir_comisiones_operacion_anulada
         revertir_comisiones_operacion_anulada(contrato=contrato)
 
-        # Alquiler de invierno (9 meses): poner la propiedad en disponible y limpiar historial
-        if contrato.duracion_meses == 9 and hasattr(contrato.propiedad, 'info_invierno'):
-            info_invierno = contrato.propiedad.info_invierno
-            info_invierno.estado = 'disponible'
-            # Borrar segmentos de historial de invierno (reserva=null, es_principal) por fechas de info_invierno
-            if info_invierno.fecha_inicio and info_invierno.fecha_fin:
-                HistorialDisponibilidad.objects.filter(
-                    propiedad=contrato.propiedad,
-                    reserva__isnull=True,
-                    es_principal=True,
-                    fecha_inicio=info_invierno.fecha_inicio,
-                    fecha_fin=info_invierno.fecha_fin
-                ).delete()
-            # También borrar por fechas del contrato por si no estaban sincronizadas en info_invierno
-            if contrato.fecha_inicio and contrato.fecha_fin:
-                HistorialDisponibilidad.objects.filter(
-                    propiedad=contrato.propiedad,
-                    reserva__isnull=True,
-                    es_principal=True,
-                    fecha_inicio=contrato.fecha_inicio,
-                    fecha_fin=contrato.fecha_fin
-                ).delete()
-            info_invierno.fecha_inicio = None
-            info_invierno.fecha_fin = None
-            info_invierno.save()
-            from inmobiliaria.models.propiedad import reactivar_24_meses_si_invierno_libre
+        # Alquiler de invierno (9 meses): liberar ficha si no queda otra operación vigente.
+        if contrato.duracion_meses == 9 or contrato.es_contrato_invierno():
+            from inmobiliaria.models.propiedad import (
+                liberar_info_invierno_si_sin_contrato_vigente,
+            )
 
-            reactivar_24_meses_si_invierno_libre(contrato.propiedad)
+            try:
+                info_invierno = contrato.propiedad.info_invierno
+            except Exception:
+                info_invierno = None
+            if info_invierno is not None:
+                if info_invierno.fecha_inicio and info_invierno.fecha_fin:
+                    HistorialDisponibilidad.objects.filter(
+                        propiedad=contrato.propiedad,
+                        reserva__isnull=True,
+                        es_principal=True,
+                        fecha_inicio=info_invierno.fecha_inicio,
+                        fecha_fin=info_invierno.fecha_fin
+                    ).delete()
+                if contrato.fecha_inicio and contrato.fecha_fin:
+                    HistorialDisponibilidad.objects.filter(
+                        propiedad=contrato.propiedad,
+                        reserva__isnull=True,
+                        es_principal=True,
+                        fecha_inicio=contrato.fecha_inicio,
+                        fecha_fin=contrato.fecha_fin
+                    ).delete()
+            liberar_info_invierno_si_sin_contrato_vigente(
+                contrato.propiedad, excluir_contrato_id=contrato.id
+            )
 
         # Contrato 24 meses: estudiante (carrera) -> disponible; resto -> desactivar
         elif hasattr(contrato.propiedad, 'info_meses'):

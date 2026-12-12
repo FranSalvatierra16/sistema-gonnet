@@ -278,8 +278,17 @@ class ContratoAlquiler(models.Model):
         revertir_comisiones_operacion_anulada(contrato=self)
 
         # Marcar la propiedad como disponible
-        self.propiedad.info_meses.estado = 'disponible'
-        self.propiedad.info_meses.save()
+        if self.es_contrato_invierno() or int(self.duracion_meses or 0) == 9:
+            from inmobiliaria.models.propiedad import (
+                liberar_info_invierno_si_sin_contrato_vigente,
+            )
+
+            liberar_info_invierno_si_sin_contrato_vigente(
+                self.propiedad, excluir_contrato_id=self.id
+            )
+        elif hasattr(self.propiedad, 'info_meses'):
+            self.propiedad.info_meses.estado = 'disponible'
+            self.propiedad.info_meses.save()
 
     def esta_vencido(self, hoy=None):
         hoy = hoy or timezone.localdate()
@@ -291,11 +300,16 @@ class ContratoAlquiler(models.Model):
         if self.estado in ('reservado', 'activo') and self.esta_vencido(hoy):
             self.estado = 'finalizado'
             self.save(update_fields=['estado'])
-            # Contrato largo: liberar ficha 24 meses si no queda otro vigente.
-            if self.duracion_meses != 9 and self.propiedad_id:
-                from inmobiliaria.models.propiedad import liberar_info_meses_si_sin_contrato_vigente
+            if self.propiedad_id:
+                from inmobiliaria.models.propiedad import (
+                    liberar_info_invierno_si_sin_contrato_vigente,
+                    liberar_info_meses_si_sin_contrato_vigente,
+                )
 
-                liberar_info_meses_si_sin_contrato_vigente(self.propiedad)
+                if self.es_contrato_invierno() or int(self.duracion_meses or 0) == 9:
+                    liberar_info_invierno_si_sin_contrato_vigente(self.propiedad)
+                else:
+                    liberar_info_meses_si_sin_contrato_vigente(self.propiedad)
             return True
         return False
 
@@ -309,20 +323,28 @@ class ContratoAlquiler(models.Model):
             qs = qs.filter(inquilino=inquilino)
         if sucursal is not None:
             qs = qs.filter(sucursal=sucursal)
-        propiedad_ids = list(
+        propiedad_ids_largo = list(
             qs.exclude(duracion_meses=9)
             .values_list('propiedad_id', flat=True)
             .distinct()
         )
+        propiedad_ids_invierno = list(
+            qs.filter(duracion_meses=9)
+            .values_list('propiedad_id', flat=True)
+            .distinct()
+        )
         updated = qs.update(estado='finalizado')
-        if propiedad_ids:
+        if propiedad_ids_largo or propiedad_ids_invierno:
             from inmobiliaria.models.propiedad import (
                 Propiedad,
+                liberar_info_invierno_si_sin_contrato_vigente,
                 liberar_info_meses_si_sin_contrato_vigente,
             )
 
-            for prop in Propiedad.objects.filter(id__in=propiedad_ids):
+            for prop in Propiedad.objects.filter(id__in=propiedad_ids_largo):
                 liberar_info_meses_si_sin_contrato_vigente(prop)
+            for prop in Propiedad.objects.filter(id__in=propiedad_ids_invierno):
+                liberar_info_invierno_si_sin_contrato_vigente(prop)
         return updated
 
     @classmethod

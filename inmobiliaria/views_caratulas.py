@@ -2024,12 +2024,23 @@ def _guardar_caratula_contrato(request, contrato):
     if (
         estado == 'finalizado'
         and estado_anterior != 'finalizado'
-        and meses != 9
         and contrato.propiedad_id
     ):
-        from inmobiliaria.models.propiedad import liberar_info_meses_si_sin_contrato_vigente
+        from inmobiliaria.models.propiedad import (
+            liberar_info_invierno_si_sin_contrato_vigente,
+            liberar_info_meses_si_sin_contrato_vigente,
+        )
 
-        if liberar_info_meses_si_sin_contrato_vigente(
+        if meses == 9 or contrato.es_contrato_invierno():
+            if liberar_info_invierno_si_sin_contrato_vigente(
+                contrato.propiedad, excluir_contrato_id=contrato.id
+            ):
+                messages.info(
+                    request,
+                    'El contrato quedó finalizado: la propiedad se liberó en invierno '
+                    'y ya se puede volver a ofrecer.',
+                )
+        elif liberar_info_meses_si_sin_contrato_vigente(
             contrato.propiedad, excluir_contrato_id=contrato.id
         ):
             messages.info(
@@ -5421,6 +5432,9 @@ def caratula_contrato(request, contrato_id):
         request.user, 'is_superuser', False
     ):
         return HttpResponseForbidden()
+
+    if contrato.finalizar_si_vencido():
+        contrato.refresh_from_db()
 
     if request.method == 'POST':
         action = request.POST.get('action')
