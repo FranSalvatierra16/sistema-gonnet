@@ -12318,15 +12318,17 @@ def editar_info_meses(request, propiedad_id):
             
             info_meses.disponible = 'disponible' in request.POST
             if info_meses.disponible:
+                from inmobiliaria.decimal_utils import parse_decimal_monto
+
                 _pm = (request.POST.get('precio_mensual') or '').strip()
                 try:
-                    info_meses.precio_mensual = Decimal(_pm.replace(',', '.')) if _pm else None
+                    info_meses.precio_mensual = parse_decimal_monto(_pm) if _pm else None
                 except (ValueError, InvalidOperation):
                     info_meses.precio_mensual = None
                 info_meses.estado = request.POST.get('estado')
                 _pe = (request.POST.get('precio_expensas') or '').strip()
                 try:
-                    info_meses.precio_expensas = Decimal(_pe.replace(',', '.')) if _pe else None
+                    info_meses.precio_expensas = parse_decimal_monto(_pe) if _pe else None
                 except (ValueError, InvalidOperation):
                     info_meses.precio_expensas = None
                 info_meses.observaciones = request.POST.get('observaciones', '')
@@ -12462,9 +12464,11 @@ def ofrecer_propiedad_24_meses_post_contrato(request, propiedad_id):
         messages.error(request, 'La fecha de fin debe ser posterior a la de inicio.')
         return redirect('inmobiliaria:propiedad_detalle', propiedad_id=propiedad_id)
 
+    from inmobiliaria.decimal_utils import parse_decimal_monto
+
     _pm = (request.POST.get('precio_mensual') or '').strip()
     try:
-        precio_mensual = Decimal(_pm.replace(',', '.')) if _pm else None
+        precio_mensual = parse_decimal_monto(_pm) if _pm else None
     except (ValueError, InvalidOperation):
         precio_mensual = None
     if precio_mensual is None or precio_mensual <= 0:
@@ -12473,7 +12477,7 @@ def ofrecer_propiedad_24_meses_post_contrato(request, propiedad_id):
 
     _pe = (request.POST.get('precio_expensas') or '').strip()
     try:
-        precio_expensas = Decimal(_pe.replace(',', '.')) if _pe else None
+        precio_expensas = parse_decimal_monto(_pe) if _pe else None
     except (ValueError, InvalidOperation):
         precio_expensas = None
 
@@ -12647,9 +12651,11 @@ def actualizar_meses_ajax(request):
         precio_mensual = request.POST.get('precio_mensual', '').strip()
         precio_expensas = request.POST.get('precio_expensas', '').strip()
 
+        from inmobiliaria.decimal_utils import parse_decimal_monto
+
         if precio_mensual:
             try:
-                info_meses.precio_mensual = Decimal(precio_mensual.replace(',', '.'))
+                info_meses.precio_mensual = parse_decimal_monto(precio_mensual)
             except (ValueError, InvalidOperation):
                 pass
         else:
@@ -12657,7 +12663,7 @@ def actualizar_meses_ajax(request):
 
         if precio_expensas:
             try:
-                info_meses.precio_expensas = Decimal(precio_expensas.replace(',', '.'))
+                info_meses.precio_expensas = parse_decimal_monto(precio_expensas)
             except (ValueError, InvalidOperation):
                 pass
         else:

@@ -863,13 +863,13 @@
                                             <div class="row">
                                                 <div class="col-md-6 mb-3">
                                                     <label for="precio_mensual" class="form-label">Precio mensual *</label>
-                                                    <input type="number" class="form-control" id="precio_mensual" name="precio_mensual" 
-                                                           value="{{ propiedad.info_meses.precio_mensual|default:'' }}">
+                                                    <input type="text" inputmode="decimal" autocomplete="off" class="form-control" id="precio_mensual" name="precio_mensual"
+                                                           value="{% if propiedad.info_meses.precio_mensual is not None %}{{ propiedad.info_meses.precio_mensual|format_price }}{% endif %}">
                                                 </div>
                                                 <div class="col-md-6 mb-3">
                                                     <label for="precio_expensas" class="form-label">Precio de expensas</label>
-                                                    <input type="number" class="form-control" id="precio_expensas" name="precio_expensas"
-                                                           value="{{ propiedad.info_meses.precio_expensas|default:'' }}">
+                                                    <input type="text" inputmode="decimal" autocomplete="off" class="form-control" id="precio_expensas" name="precio_expensas"
+                                                           value="{% if propiedad.info_meses.precio_expensas is not None %}{{ propiedad.info_meses.precio_expensas|format_price }}{% endif %}">
                                                 </div>
                                             </div>
                                             
@@ -877,12 +877,12 @@
                                                 <div class="col-md-6 mb-3">
                                                     <label for="fecha_inicio" class="form-label">Fecha inicio *</label>
                                                     <input type="date" class="form-control" id="fecha_inicio" name="fecha_inicio"
-                                                           value="{{ propiedad.info_meses.fecha_inicio|date:'Y-m-d' }}">
+                                                           value="{% if propiedad.info_meses.fecha_inicio %}{{ propiedad.info_meses.fecha_inicio|date:'Y-m-d' }}{% elif contrato_24_actual and contrato_24_actual.fecha_inicio %}{{ contrato_24_actual.fecha_inicio|date:'Y-m-d' }}{% endif %}">
                                                 </div>
                                                 <div class="col-md-6 mb-3">
                                                     <label for="fecha_fin" class="form-label">Fecha fin *</label>
                                                     <input type="date" class="form-control" id="fecha_fin" name="fecha_fin"
-                                                           value="{{ propiedad.info_meses.fecha_fin|date:'Y-m-d' }}">
+                                                           value="{% if propiedad.info_meses.fecha_fin %}{{ propiedad.info_meses.fecha_fin|date:'Y-m-d' }}{% elif contrato_24_actual and contrato_24_actual.fecha_fin %}{{ contrato_24_actual.fecha_fin|date:'Y-m-d' }}{% endif %}">
                                                 </div>
                                             </div>
                                             
@@ -1046,16 +1046,14 @@
                                         <div class="row">
                                             <div class="col-md-6 mb-3">
                                                 <label class="form-label" for="ofrecer_precio_mensual">Precio mensual *</label>
-                                                <input type="number" class="form-control" id="ofrecer_precio_mensual" name="precio_mensual"
-                                                       step="0.01" min="0"
-                                                       value="{{ propiedad.info_meses.precio_mensual|default:'' }}"
+                                                <input type="text" inputmode="decimal" autocomplete="off" class="form-control" id="ofrecer_precio_mensual" name="precio_mensual"
+                                                       value="{% if propiedad.info_meses.precio_mensual is not None %}{{ propiedad.info_meses.precio_mensual|format_price }}{% endif %}"
                                                        required>
                                             </div>
                                             <div class="col-md-6 mb-3">
                                                 <label class="form-label" for="ofrecer_precio_expensas">Precio de expensas</label>
-                                                <input type="number" class="form-control" id="ofrecer_precio_expensas" name="precio_expensas"
-                                                       step="0.01" min="0"
-                                                       value="{{ propiedad.info_meses.precio_expensas|default:'' }}">
+                                                <input type="text" inputmode="decimal" autocomplete="off" class="form-control" id="ofrecer_precio_expensas" name="precio_expensas"
+                                                       value="{% if propiedad.info_meses.precio_expensas is not None %}{{ propiedad.info_meses.precio_expensas|format_price }}{% endif %}">
                                             </div>
                                         </div>
                                         <div class="mb-3">
