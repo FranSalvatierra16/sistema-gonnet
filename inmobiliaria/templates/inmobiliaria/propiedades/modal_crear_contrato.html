@@ -171,7 +171,7 @@
                                                    class="form-control" autocomplete="off"
                                                    oninput="buscarVendedorAutomatico()"
                                                    onkeydown="if(event.key==='Enter'){event.preventDefault();buscarVendedor(event);}">
-                                            <button type="button" onclick="buscarVendedor(event)" class="btn btn-primary">🔍 Buscar</button>
+                                        <button type="button" onclick="buscarVendedor(event)" class="btn btn-primary">🔍 Buscar</button>
                                             <button type="button" onclick="agregarVendedor24()" class="btn btn-success">➕ Agregar</button>
                                         </div>
                                         <div id="vendedor_sugerencias_24" class="list-group position-absolute shadow-sm border rounded mt-1 d-none"
@@ -1178,11 +1178,11 @@ document.addEventListener('DOMContentLoaded', function() {
             }
             alert('❌ ' + ((data && data.error) || 'Error al crear contrato. El contrato no se creó.'));
             if (data && data.redirect_url) {
-                if (confirm('¿Querés ir a la operación del contrato existente?')) {
-                    window.location.href = data.redirect_url;
+                    if (confirm('¿Querés ir a la operación del contrato existente?')) {
+                        window.location.href = data.redirect_url;
                     return;
+                    }
                 }
-            }
             if (btnCrear) {
                 btnCrear.dataset.enviando = '0';
                 btnCrear.disabled = false;
