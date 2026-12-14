@@ -9190,6 +9190,7 @@ def api_propiedad_detalle(request, propiedad_id):
             'sucursal': propiedad.sucursal.nombre,
             'ambientes': propiedad.ambientes,
             'cantidad_personas': propiedad.cantidad_personas,
+            'camas': (propiedad.camas or '').strip(),
             'descripcion': propiedad.descripcion or '',
             'caracteristicas': propiedad.caracteristicas or '',
             'estado': propiedad.estado,

@@ -1202,6 +1202,7 @@
                             data-total-dias="{{ total_dias }}"
                             data-ambientes="{{ propiedad.ambientes|default:0 }}"
                             data-cantidad-personas="{{ propiedad.cantidad_personas|default:'' }}"
+                            data-camas="{{ propiedad.camas|default:''|escapejs }}"
                             data-estado="{{ propiedad.estado|default:'Disponible' }}"
                             data-llave="{{ propiedad.llave|default:'Sin asignar' }}"
                             data-descripcion="{{ propiedad.descripcion|default:'Sin descripción' }}"
@@ -1231,6 +1232,7 @@
                             data-total-dias="{{ total_dias }}"
                             data-ambientes="{{ propiedad.ambientes|default:0 }}"
                             data-cantidad-personas="{{ propiedad.cantidad_personas|default:'' }}"
+                            data-camas="{{ propiedad.camas|default:''|escapejs }}"
                             data-estado="{{ propiedad.estado|default:'Disponible' }}"
                             data-llave="{{ propiedad.llave|default:'Sin asignar' }}"
                             data-descripcion="{{ propiedad.descripcion|default:'Sin descripción' }}"
@@ -1266,6 +1268,7 @@
                             data-total-dias="{{ total_dias }}"
                             data-ambientes="{{ propiedad.ambientes|default:0 }}"
                             data-cantidad-personas="{{ propiedad.cantidad_personas|default:'' }}"
+                            data-camas="{{ propiedad.camas|default:''|escapejs }}"
                             data-estado="{{ propiedad.estado|default:'Disponible' }}"
                             data-llave="{{ propiedad.llave|default:'Sin asignar' }}"
                             data-descripcion="{{ propiedad.descripcion|default:'Sin descripción' }}"
@@ -1345,6 +1348,7 @@
                             <div class="col-md-6">
                                 <p><strong>AMBIENTES:</strong> <span id="cardAmbiente"></span> </p>
                                 <p><strong>CAPACIDAD:</strong> <span id="cardCantidadPersonas"></span> </p>
+                                <p><strong>CAMAS:</strong> <span id="cardCamas"></span></p>
                                 <p><strong>ESTADO:</strong> <span id="cardEstado"></span></p>
                                 <p><strong>LLAVE:</strong> <span id="cardLlave"></span></p>
                             </div>
@@ -2445,6 +2449,12 @@ function seleccionarPropiedad(id, direccion, propietario, disponibilidad, precio
         } else {
             cardCantidadPersonas.innerText = 'No especificado';
         }
+    }
+
+    const camasTxt = filaClickeada ? (filaClickeada.getAttribute('data-camas') || '').trim() : '';
+    const cardCamas = document.getElementById("cardCamas");
+    if (cardCamas) {
+        cardCamas.innerText = (camasTxt && camasTxt !== 'null') ? camasTxt : 'No especificado';
     }
     
     const cardLlave = document.getElementById("cardLlave");
@@ -5358,6 +5368,12 @@ function obtenerDatosPropiedad(propiedadId, estadoReserva) {
                 } else {
                     cardCantidadPersonas.innerText = 'No especificado';
                 }
+            }
+
+            const cardCamas = document.getElementById("cardCamas");
+            if (cardCamas) {
+                const camasTxt = (data.camas || '').trim();
+                cardCamas.innerText = camasTxt || 'No especificado';
             }
             
             // Actualizar descripción
