@@ -38551,6 +38551,29 @@ def marcar_liquidacion_oficina(request, liquidacion_id):
 @login_required
 @transaction.atomic
 @require_POST
+def desmarcar_liquidacion_oficina(request, liquidacion_id):
+    """
+    Quita el estado Oficina y deja la liquidación cerrada para poder pagarla por caja.
+    """
+    liquidacion = get_object_or_404(
+        LiquidacionPropietario,
+        id=liquidacion_id,
+        sucursal=request.user.sucursal,
+        estado='oficina',
+    )
+    liquidacion.estado = 'cerrada'
+    liquidacion.save(update_fields=['estado'])
+    messages.success(
+        request,
+        f'Liquidación #{liquidacion.id}: se quitó Oficina. Quedó cerrada; '
+        f'ya podés pagarla por caja o marcarla como pagada.',
+    )
+    return redirect('inmobiliaria:detalle_liquidacion', liquidacion_id=liquidacion.id)
+
+
+@login_required
+@transaction.atomic
+@require_POST
 def marcar_liquidacion_pagada(request, liquidacion_id):
     """
     Marca la liquidación como pagada.
@@ -38560,7 +38583,7 @@ def marcar_liquidacion_pagada(request, liquidacion_id):
         LiquidacionPropietario,
         id=liquidacion_id,
         sucursal=request.user.sucursal,
-        estado__in=['pendiente', 'cerrada']
+        estado__in=['pendiente', 'cerrada', 'oficina']
     )
 
     liquidacion.calcular_monto_a_pagar()
@@ -39340,7 +39363,7 @@ def procesar_liquidacion(request, liquidacion_id):
             )
             return redirect('inmobiliaria:detalle_liquidacion', liquidacion_id=liquidacion_id)
     else:
-        if liquidacion.estado not in ('pendiente', 'cerrada'):
+        if liquidacion.estado not in ('pendiente', 'cerrada', 'oficina'):
             messages.error(
                 request,
                 f'Esta liquidación está «{liquidacion.get_estado_display()}» y ya no se puede pagar.',
@@ -39349,6 +39372,7 @@ def procesar_liquidacion(request, liquidacion_id):
         if liquidacion.saldo_pendiente_pago() <= Decimal('0.01'):
             messages.error(request, 'Esta liquidación no tiene saldo pendiente.')
             return redirect('inmobiliaria:detalle_liquidacion', liquidacion_id=liquidacion_id)
+        # Si estaba en Oficina por error, al pagar por caja pasa a pagada igual.
 
     try:
         mov, total, es_usd, es_parcial = _pagar_liquidaciones_en_caja(
