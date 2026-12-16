@@ -7,6 +7,7 @@ from django.db.models import Q
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
 from inmobiliaria.cartera_sucursal import (
@@ -18,6 +19,7 @@ from inmobiliaria.decimal_utils import format_monto_argentino, parse_decimal_mon
 from inmobiliaria.models.caja import MovimientoCaja, TipoMovimientoCajaEnum
 from inmobiliaria.models.cartera_usuario import CarteraPropiedadUsuario
 from inmobiliaria.models.liquidacion import LiquidacionPropietario
+from inmobiliaria.models.oficina import InicioCajaLibroPropiedad
 from inmobiliaria.models.persona import Propietario
 from inmobiliaria.models.propiedad import Propiedad
 from inmobiliaria.neto_propietario_movimiento import (
@@ -342,6 +344,34 @@ def mis_propiedades_agregar(request):
         )
         if created:
             agregadas += 1
+            # Libro de oficina: arranca hoy (o «titular desde»), sin historial ajeno.
+            from datetime import date as date_cls
+            from decimal import Decimal as Dec
+
+            fecha_default_hist = date_cls(2026, 6, 7)
+            fecha_inicio = getattr(prop, 'propietario_desde', None) or timezone.localdate()
+            inicio, ic_created = InicioCajaLibroPropiedad.objects.get_or_create(
+                propiedad=prop,
+                defaults={
+                    'fecha': fecha_inicio,
+                    'gastos_ars': 0,
+                    'alquileres_ars': 0,
+                    'gastos_usd': 0,
+                    'ingreso_usd': 0,
+                },
+            )
+            montos_cero = all(
+                Dec(str(getattr(inicio, c) or 0)) == 0
+                for c in ('gastos_ars', 'alquileres_ars', 'gastos_usd', 'ingreso_usd')
+            )
+            if (
+                not ic_created
+                and montos_cero
+                and inicio.fecha == fecha_default_hist
+                and fecha_inicio > fecha_default_hist
+            ):
+                inicio.fecha = fecha_inicio
+                inicio.save(update_fields=['fecha', 'actualizado_en'])
         else:
             actualizadas += 1
 

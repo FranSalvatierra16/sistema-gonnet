@@ -2299,20 +2299,96 @@ def _fila_libro_desde_movimiento(mov, monto_prop_por_reserva=None, cotiz_por_res
     }
 
 
-def _obtener_inicio_caja_libro(propiedad):
-    """get_or_create del inicio de caja (fecha default 07/06/2026)."""
-    from datetime import date
+_FECHA_INICIO_CAJA_DEFAULT = date(2026, 6, 7)
 
-    inicio, _ = InicioCajaLibroPropiedad.objects.get_or_create(
+
+def _inicio_caja_montos_en_cero(inicio) -> bool:
+    return all(
+        Decimal(str(getattr(inicio, campo) or 0)) == 0
+        for campo in ('gastos_ars', 'alquileres_ars', 'gastos_usd', 'ingreso_usd')
+    )
+
+
+def _alinear_inicio_caja_con_alta_cartera(propiedad, inicio):
+    """
+    Si el depto recién entró a cartera y el inicio quedó en el default histórico
+    (07/06/2026, montos en 0), mueve el corte a la fecha de alta para no arrastrar
+    alquileres/liquidaciones del período anterior (otro titular / otro inquilino).
+    """
+    if not inicio or not _inicio_caja_montos_en_cero(inicio):
+        return inicio
+    if getattr(inicio, 'fecha', None) != _FECHA_INICIO_CAJA_DEFAULT:
+        return inicio
+
+    alta = (
+        CarteraPropiedadUsuario.objects.filter(propiedad=propiedad)
+        .order_by('fecha_alta')
+        .values_list('fecha_alta', flat=True)
+        .first()
+    )
+    if not alta:
+        return inicio
+    try:
+        if timezone.is_aware(alta):
+            alta_d = timezone.localtime(alta).date()
+        else:
+            alta_d = alta.date() if hasattr(alta, 'date') else alta
+    except Exception:
+        alta_d = getattr(alta, 'date', lambda: None)()
+    if not alta_d or alta_d <= _FECHA_INICIO_CAJA_DEFAULT:
+        return inicio
+
+    # También respeta «titular desde» si es más reciente.
+    prop_desde = getattr(propiedad, 'propietario_desde', None)
+    nueva = alta_d
+    if prop_desde and prop_desde > nueva:
+        nueva = prop_desde
+
+    if nueva != inicio.fecha:
+        inicio.fecha = nueva
+        inicio.save(update_fields=['fecha', 'actualizado_en'])
+    return inicio
+
+
+def _fecha_corte_libro_propiedad(propiedad, inicio):
+    """
+    Fecha desde la cual el libro lista movimientos.
+    Toma el máximo entre inicio de caja, titular desde y (si aplica) el piso global.
+    """
+    from inmobiliaria.oficina_reporte_deptos import FECHA_INICIO_CONTEO_DEPTOS_OFICINA
+
+    candidatos = []
+    if getattr(inicio, 'fecha', None):
+        candidatos.append(inicio.fecha)
+    prop_desde = getattr(propiedad, 'propietario_desde', None)
+    if prop_desde:
+        candidatos.append(prop_desde)
+    if not candidatos:
+        return FECHA_INICIO_CONTEO_DEPTOS_OFICINA
+    fecha_corte = max(candidatos)
+    # El piso global solo aplica si no hay un corte más nuevo (alta / titular).
+    if fecha_corte < FECHA_INICIO_CONTEO_DEPTOS_OFICINA and not prop_desde:
+        fecha_corte = FECHA_INICIO_CONTEO_DEPTOS_OFICINA
+    return fecha_corte
+
+
+def _obtener_inicio_caja_libro(propiedad):
+    """get_or_create del inicio de caja (nuevos: titular desde / hoy; legacy se respeta)."""
+    prop_desde = getattr(propiedad, 'propietario_desde', None)
+    fecha_default = prop_desde or timezone.localdate()
+
+    inicio, created = InicioCajaLibroPropiedad.objects.get_or_create(
         propiedad=propiedad,
         defaults={
-            'fecha': date(2026, 6, 7),
+            'fecha': fecha_default,
             'gastos_ars': Decimal('0'),
             'alquileres_ars': Decimal('0'),
             'gastos_usd': Decimal('0'),
             'ingreso_usd': Decimal('0'),
         },
     )
+    if not created:
+        inicio = _alinear_inicio_caja_con_alta_cartera(propiedad, inicio)
     return inicio
 
 
@@ -2538,17 +2614,21 @@ def oficina_propiedad_libro(request, propiedad_id):
     inicio = _obtener_inicio_caja_libro(propiedad)
     costos = _obtener_costos_compra_libro(propiedad)
 
-    # Corte duro: el libro de oficina arranca en la fecha de inicio de caja
-    # de ese depto (nada anterior, ni ingresos ni gastos).
-    # Piso global: nada anterior al 8/6/2026.
-    from inmobiliaria.oficina_reporte_deptos import FECHA_INICIO_CONTEO_DEPTOS_OFICINA
-
-    fecha_corte = getattr(inicio, 'fecha', None)
-    if fecha_corte is None or fecha_corte < FECHA_INICIO_CONTEO_DEPTOS_OFICINA:
-        fecha_corte = FECHA_INICIO_CONTEO_DEPTOS_OFICINA
+    # Corte duro: inicio de caja, titular desde y (si aplica) piso global.
+    # Evita arrastrar alquileres/liquidaciones de dueños o inquilinos anteriores
+    # cuando el depto recién entra a la cartera de oficina.
+    fecha_corte = _fecha_corte_libro_propiedad(propiedad, inicio)
     if fecha_corte and (dr_desde is None or dr_desde < fecha_corte):
         dr_desde = fecha_corte
         fecha_desde_s = fecha_corte.isoformat()
+    # Mantener la fila «Inicio de caja» alineada al corte efectivo.
+    if (
+        fecha_corte
+        and getattr(inicio, 'fecha', None) != fecha_corte
+        and _inicio_caja_montos_en_cero(inicio)
+    ):
+        inicio.fecha = fecha_corte
+        inicio.save(update_fields=['fecha', 'actualizado_en'])
 
     movimientos, reserva_ids, contrato_ids = _qs_movimientos_libro_propiedad(
         sucursal, propiedad, dr_desde=dr_desde, dr_hasta=dr_hasta
