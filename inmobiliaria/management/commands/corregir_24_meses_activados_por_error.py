@@ -15,7 +15,10 @@ from inmobiliaria.models.propiedad import (
     restaurar_24_meses_oferta_anio_siguiente,
 )
 
-MANTENER_APAGADAS = ('102043', '128', '1623', '17', '123')
+MANTENER_APAGADAS = (
+    '102043', '128', '1623', '17', '123',
+    '4160', '28545', '200338', '300265',
+)
 
 
 class Command(BaseCommand):
