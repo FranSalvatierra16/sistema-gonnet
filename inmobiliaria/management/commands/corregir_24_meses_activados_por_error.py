@@ -1,87 +1,63 @@
 """
-Apaga alquiler 24 meses en departamentos de alquiler por día que se activaron
-al liberar fichas de invierno (reactivar_24_meses_si_invierno_libre).
+Apaga alquiler 24 meses solo en fichas claramente de por día (sin precio 24 meses).
+
+También puede restaurar ofertas 24 meses con precio que se apagaron de más.
 
 Uso:
   python manage.py corregir_24_meses_activados_por_error --dry-run
   python manage.py corregir_24_meses_activados_por_error
-  python manage.py corregir_24_meses_activados_por_error --propiedad-id 102043
+  python manage.py corregir_24_meses_activados_por_error --restaurar-anio-siguiente --dry-run
 """
 from django.core.management.base import BaseCommand
 
 from inmobiliaria.models.propiedad import (
-    AlquilerMeses,
     corregir_24_meses_activados_por_error_invierno,
+    restaurar_24_meses_oferta_anio_siguiente,
 )
+
+MANTENER_APAGADAS = ('102043', '128', '1623', '17')
 
 
 class Command(BaseCommand):
     help = (
-        'Desactiva 24 meses en fichas con alquiler por día sin historial de '
-        'contrato 24 meses (corrección por reactivación indebida al liberar invierno)'
+        'Corrige 24 meses mal activados (solo por día sin precio) o restaura '
+        'ofertas 24 meses del año siguiente con precio mensual'
     )
 
     def add_arguments(self, parser):
         parser.add_argument(
             '--dry-run',
             action='store_true',
-            help='Solo listar fichas afectadas, sin guardar',
+            help='Solo listar cambios, sin guardar',
         )
         parser.add_argument(
-            '--propiedad-id',
-            type=str,
-            default=None,
-            help='Limitar a una ficha (id de propiedad)',
+            '--restaurar-anio-siguiente',
+            action='store_true',
+            help='Reactivar 24 meses con precio mensual apagados por limpieza agresiva',
         )
 
     def handle(self, *args, **options):
         dry_run = options['dry_run']
-        pid = options['propiedad_id']
 
-        if pid is not None:
-            qs = AlquilerMeses.objects.filter(
-                disponible=True,
-                estado='disponible',
-                propiedad_id=pid,
+        if options['restaurar_anio_siguiente']:
+            ids = restaurar_24_meses_oferta_anio_siguiente(
+                dry_run=dry_run,
+                mantener_apagadas=MANTENER_APAGADAS,
             )
-            if not qs.exists():
-                self.stdout.write(self.style.WARNING(
-                    f'Ficha {pid}: no está con 24 meses disponible/estado disponible.'
-                ))
-                return
-            from inmobiliaria.models.contrato import ContratoAlquiler
-            from inmobiliaria.models.propiedad import Disponibilidad, Precio
-
-            info = qs.first()
-            tuvo_24 = ContratoAlquiler.objects.filter(
-                propiedad_id=pid,
-            ).exclude(duracion_meses=9).exists()
-            tiene_dia = (
-                Disponibilidad.objects.filter(propiedad_id=pid).exists()
-                or Precio.objects.filter(propiedad_id=pid, precio_por_dia__gt=0).exists()
-            )
-            if tuvo_24:
-                self.stdout.write(self.style.WARNING(
-                    f'Ficha {pid}: tiene historial de contrato 24 meses; no se toca.'
-                ))
-                return
-            if not tiene_dia:
-                self.stdout.write(self.style.WARNING(
-                    f'Ficha {pid}: no tiene señales de alquiler por día; no se toca.'
-                ))
-                return
-            if dry_run:
-                self.stdout.write(f'[dry-run] Desactivaría 24 meses en ficha {pid}')
-                return
-            info.disponible = False
-            info.save(update_fields=['disponible', 'fecha_actualizacion'])
-            self.stdout.write(self.style.SUCCESS(f'Desactivado 24 meses en ficha {pid}'))
+            pref = '[dry-run] ' if dry_run else ''
+            self.stdout.write(self.style.SUCCESS(
+                f'{pref}Fichas 24 meses restauradas: {len(ids)}'
+            ))
+            for prop_id in ids[:50]:
+                self.stdout.write(f'  - {prop_id}')
+            if len(ids) > 50:
+                self.stdout.write(f'  ... y {len(ids) - 50} más')
             return
 
         ids = corregir_24_meses_activados_por_error_invierno(dry_run=dry_run)
         pref = '[dry-run] ' if dry_run else ''
         self.stdout.write(self.style.SUCCESS(
-            f'{pref}Fichas a corregir: {len(ids)}'
+            f'{pref}Fichas 24 meses apagadas (solo por día sin precio): {len(ids)}'
         ))
         for prop_id in ids[:50]:
             self.stdout.write(f'  - {prop_id}')

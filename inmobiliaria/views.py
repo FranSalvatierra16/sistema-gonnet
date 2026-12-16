@@ -12555,12 +12555,14 @@ def editar_info_invierno(request, propiedad_id):
             info_invierno.save()
             from inmobiliaria.models.propiedad import (
                 desactivar_24_meses_si_invierno_ocupado,
+                reactivar_24_meses_si_invierno_libre,
                 sincronizar_exclusion_invierno_24_meses,
             )
 
-            # No reactivar 24 meses al dejar invierno libre: activaba depas por día.
             if info_invierno.disponible and info_invierno.estado in ('reservado', 'ocupado'):
                 desactivar_24_meses_si_invierno_ocupado(propiedad)
+            elif info_invierno.disponible and info_invierno.estado == 'disponible':
+                reactivar_24_meses_si_invierno_libre(propiedad)
             else:
                 sincronizar_exclusion_invierno_24_meses(propiedad)
             # Crear segmento en historial si estado reservado/ocupado con fechas
@@ -12790,11 +12792,15 @@ def actualizar_invierno_ajax(request):
             info_invierno.fecha_fin = datetime.strptime(ff, '%Y-%m-%d').date() if ff else None
         info_invierno.observaciones = request.POST.get('observaciones', '') or ''
         info_invierno.save()
-        from inmobiliaria.models.propiedad import desactivar_24_meses_si_invierno_ocupado
+        from inmobiliaria.models.propiedad import (
+            desactivar_24_meses_si_invierno_ocupado,
+            reactivar_24_meses_si_invierno_libre,
+        )
 
-        # No reactivar 24 meses al dejar invierno libre: activaba depas por día.
         if info_invierno.estado in ('reservado', 'ocupado'):
             desactivar_24_meses_si_invierno_ocupado(propiedad)
+        elif info_invierno.estado == 'disponible':
+            reactivar_24_meses_si_invierno_libre(propiedad)
         # Sincronizar Historial de Disponibilidad: si estado es reservado/ocupado con fechas, crear segmento
         if info_invierno.estado in ('reservado', 'ocupado') and info_invierno.fecha_inicio and info_invierno.fecha_fin:
             hist_estado = 'reservado' if info_invierno.estado == 'reservado' else 'alquilado'

@@ -1676,6 +1676,11 @@ class AlquilerMeses(models.Model):
         verbose_name='Ofrecible desde',
         help_text='Si hay contrato vigente (ocupado/reservado), fecha a partir de la cual se puede ofrecer un nuevo alquiler.',
     )
+    pausado_por_invierno = models.BooleanField(
+        default=False,
+        verbose_name='Pausado por exclusión de invierno',
+        help_text='True si 24 meses se apagó porque invierno estaba reservado/ocupado; al liberar invierno se puede reactivar.',
+    )
     fecha_actualizacion = models.DateTimeField(auto_now=True)
 
     def __str__(self):
@@ -1862,8 +1867,8 @@ def liberar_info_invierno_si_sin_contrato_vigente(propiedad, *, excluir_contrato
     Si no queda contrato de invierno activo/reservado, deja la ficha en disponible.
     Conserva las fechas de temporada para poder seguir ofreciendo el período.
 
-    No reactiva 24 meses: eso activaba en el portal departamentos de alquiler por día.
-    Si hace falta volver a ofrecer 24 meses, usar el botón «Reactivar 24 Meses».
+    Solo reactiva 24 meses si estaban pausados por exclusión de invierno
+    (no enciende departamentos de alquiler por día que nunca tuvieron 24 meses).
     """
     if _hay_contrato_invierno_vigente(propiedad, excluir_contrato_id=excluir_contrato_id):
         return False
@@ -1874,6 +1879,7 @@ def liberar_info_invierno_si_sin_contrato_vigente(propiedad, *, excluir_contrato
         return False
 
     if info_inv.estado == 'disponible':
+        reactivar_24_meses_si_invierno_libre(propiedad)
         return False
 
     info_inv.estado = 'disponible'
@@ -1882,6 +1888,7 @@ def liberar_info_invierno_si_sin_contrato_vigente(propiedad, *, excluir_contrato
         del propiedad.__dict__['info_invierno']
     except KeyError:
         pass
+    reactivar_24_meses_si_invierno_libre(propiedad)
     return True
 
 
@@ -1958,7 +1965,8 @@ def desactivar_24_meses_si_invierno_ocupado(propiedad):
     if not info_meses.disponible:
         return False
     info_meses.disponible = False
-    info_meses.save(update_fields=['disponible'])
+    info_meses.pausado_por_invierno = True
+    info_meses.save(update_fields=['disponible', 'pausado_por_invierno'])
     return True
 
 
@@ -1979,22 +1987,40 @@ def desactivar_invierno_si_largo_plazo_ocupado(propiedad):
 
 def reactivar_24_meses_si_invierno_libre(propiedad):
     """
-    No-op a propósito.
-
-    Antes ponía info_meses.disponible=True al liberar invierno. Eso encendió
-    en el portal muchos departamentos que solo son alquiler por día.
-    La reactivación de 24 meses queda manual (botón en la ficha).
+    Reactiva 24 meses solo si se habían pausado por exclusión de invierno.
+    No enciende departamentos de alquiler por día que nunca tuvieron 24 meses.
     """
-    return False
+    if invierno_bloquea_alquiler_largo(propiedad) or largo_plazo_bloquea_invierno(propiedad):
+        return False
+    try:
+        info_meses = propiedad.info_meses
+    except AlquilerMeses.DoesNotExist:
+        return False
+    if info_meses.disponible:
+        if info_meses.pausado_por_invierno:
+            info_meses.pausado_por_invierno = False
+            info_meses.save(update_fields=['pausado_por_invierno'])
+        return False
+    if not info_meses.pausado_por_invierno:
+        return False
+    update_fields = ['disponible', 'pausado_por_invierno']
+    info_meses.disponible = True
+    info_meses.pausado_por_invierno = False
+    if info_meses.estado not in ('reservado', 'ocupado'):
+        info_meses.estado = 'disponible'
+        update_fields.append('estado')
+    info_meses.save(update_fields=update_fields)
+    return True
 
 
 def corregir_24_meses_activados_por_error_invierno(*, sucursal=None, dry_run=False):
     """
-    Apaga 24 meses en fichas que no deberían estar en oferta:
-    tienen calendario/precios de alquiler por día, nunca tuvieron contrato
-    24 meses, y quedaron con disponible=True (reactivación al liberar invierno).
+    Apaga 24 meses solo en fichas claramente de alquiler por día sin oferta 24 meses:
+    tienen calendario/precios por día, sin precio mensual 24 meses y sin historial
+    de contrato 24 meses.
     """
     from inmobiliaria.models.contrato import ContratoAlquiler
+    from decimal import Decimal
 
     qs = AlquilerMeses.objects.filter(
         disponible=True,
@@ -2011,6 +2037,9 @@ def corregir_24_meses_activados_por_error_invierno(*, sucursal=None, dry_run=Fal
         ).exclude(duracion_meses=9).exists()
         if tuvo_24:
             continue
+        if info.precio_mensual is not None and info.precio_mensual > Decimal('0'):
+            # Tiene precio 24 meses cargado: se considera oferta intencional (año que viene).
+            continue
         tiene_dia = (
             Disponibilidad.objects.filter(propiedad_id=prop_id).exists()
             or Precio.objects.filter(
@@ -2025,6 +2054,40 @@ def corregir_24_meses_activados_por_error_invierno(*, sucursal=None, dry_run=Fal
             info.disponible = False
             info.save(update_fields=['disponible', 'fecha_actualizacion'])
     return corregidas
+
+
+def restaurar_24_meses_oferta_anio_siguiente(*, dry_run=False, mantener_apagadas=None):
+    """
+    Vuelve a encender 24 meses en fichas con precio mensual que la limpieza
+    agresiva apagó (alquiler por día + sin contrato 24 meses), excepto mantener_apagadas.
+    """
+    from decimal import Decimal
+    from inmobiliaria.models.contrato import ContratoAlquiler
+
+    mantener = set(str(x) for x in (mantener_apagadas or ()))
+    qs = AlquilerMeses.objects.filter(
+        disponible=False,
+        estado='disponible',
+        precio_mensual__isnull=False,
+    ).exclude(precio_mensual=Decimal('0'))
+    restauradas = []
+    for info in qs.iterator():
+        prop_id = info.propiedad_id
+        if str(prop_id) in mantener:
+            continue
+        if ContratoAlquiler.objects.filter(propiedad_id=prop_id).exclude(duracion_meses=9).exists():
+            continue
+        tiene_dia = (
+            Disponibilidad.objects.filter(propiedad_id=prop_id).exists()
+            or Precio.objects.filter(propiedad_id=prop_id, precio_por_dia__gt=0).exists()
+        )
+        if not tiene_dia:
+            continue
+        restauradas.append(prop_id)
+        if not dry_run:
+            info.disponible = True
+            info.save(update_fields=['disponible', 'fecha_actualizacion'])
+    return restauradas
 
 
 def reactivar_invierno_si_largo_plazo_libre(propiedad):
