@@ -32216,10 +32216,36 @@ def crear_liquidacion(request, reserva_id=None, contrato_id=None):
         'montos_cuota_desde_recibo': (
             {str(c['id']): c['monto'] for c in (datos_cobro or {}).get('cuotas') or []}
         ),
+        'etiquetas_cuota_desde_recibo': (
+            {
+                str(c['id']): (c.get('etiqueta_libro') or c.get('etiqueta') or '')
+                for c in (datos_cobro or {}).get('cuotas') or []
+                if c.get('etiqueta_libro') or c.get('etiqueta')
+            }
+        ),
         'conceptos_recibo_otros': (datos_cobro or {}).get('conceptos_otros') or [],
+        'lineas_recibo_liquidacion': (datos_cobro or {}).get('lineas_liquidacion') or [],
+        'gastos_desde_recibo': [],
         # Evita duplicar liquidación si el navegador reenvía el POST al volver atrás.
         'form_uid': str(uuid.uuid4()),
     }
+
+    # Desde recibo: armar movimientos a favor/en contra como en el papel.
+    if (
+        datos_cobro
+        and datos_cobro.get('ok')
+        and datos_cobro.get('contrato')
+        and movimiento_cobro
+        and not reserva
+    ):
+        gastos_recibo = _asegurar_gastos_desde_lineas_recibo(
+            datos_cobro['contrato'],
+            movimiento_cobro,
+            datos_cobro.get('lineas_liquidacion') or [],
+            request.user.sucursal,
+        )
+        context['gastos_desde_recibo'] = gastos_recibo
+        context['lineas_recibo_liquidacion'] = datos_cobro.get('lineas_liquidacion') or []
 
     if reserva:
         context['propiedad'] = reserva.propiedad
@@ -32278,15 +32304,18 @@ def crear_liquidacion(request, reserva_id=None, contrato_id=None):
             if fc:
                 context['fecha_desde'] = fc
                 context['fecha_hasta'] = fc
-            context['monto_propietario_inicial'] = format_monto_argentino(
-                datos_cobro['monto_propietario']
+            monto_prop = Decimal(str(datos_cobro.get('monto_propietario') or 0))
+            monto_hon = Decimal(str(datos_cobro.get('monto_honorarios') or 0))
+            context['monto_propietario_inicial'] = format_monto_argentino(monto_prop)
+            context['monto_inmobiliaria_inicial'] = format_monto_argentino(monto_hon)
+            context['monto_total_inicial'] = format_monto_argentino(
+                (monto_prop + monto_hon).quantize(Decimal('0.01'))
             )
-            context['monto_inmobiliaria_inicial'] = format_monto_argentino(Decimal('0'))
             context['aviso_desde_recibo'] = (
                 f'Liquidación desde recibo de cobranza #{movimiento_cobro.id}. '
-                f'Se precompleta con lo cobrado de alquiler'
-                f'{" (a cuenta)" if any(c.get("parcial") for c in datos_cobro["cuotas"]) else ""}. '
-                f'Podés bajar el monto si hay algo del recibo que no corresponde al propietario.'
+                f'Desglose igual que el recibo: alquiler a favor, honorarios a inmobiliaria '
+                f'y el resto como movimientos a favor / en contra'
+                f'{" (alquiler a cuenta)" if any(c.get("parcial") for c in datos_cobro["cuotas"]) else ""}.'
             )
 
     return render(request, 'inmobiliaria/liquidaciones/crear.html', context)
@@ -32472,13 +32501,127 @@ def _fecha_cobranza_movimiento(movimiento):
     return f.date() if hasattr(f, 'date') else f
 
 
+# Conceptos del recibo que van a la inmobiliaria (no al propietario).
+_CODIGOS_HONORARIOS_RECIBO_LIQ = frozenset({'25', '85'})
+# Sellados / depósito / etc.: solo referencia en el desglose.
+_CODIGOS_OFICINA_RECIBO_LIQ = frozenset({'26', '10'})
+# «Gasto x Liquidación» / ítems cobrados a favor del propietario.
+_CODIGOS_A_FAVOR_RECIBO_LIQ = frozenset({'45'})
+
+
+def _clasificar_linea_recibo_para_liquidacion(it) -> str:
+    """
+    Destino de una línea del recibo en la liquidación:
+    alquiler | honorarios | a_favor | en_contra | oficina
+    """
+    from inmobiliaria.cuotas_imputacion import (
+        linea_es_imputacion_alquiler_cuota,
+        texto_linea_concepto,
+        _normalizar_codigo_concepto_caja,
+    )
+
+    if not isinstance(it, dict):
+        return 'oficina'
+    cid = _normalizar_codigo_concepto_caja(
+        it.get('id') if it.get('id') is not None else it.get('codigo')
+    )
+    texto = (texto_linea_concepto(it) or '').lower()
+    nom = (it.get('nombre') or it.get('concepto') or '').strip().lower()
+
+    # Honorarios antes que alquiler (ej. «Alquiler x Contrato» + obs HONORARIOS).
+    if cid in _CODIGOS_HONORARIOS_RECIBO_LIQ or 'honorario' in texto:
+        return 'honorarios'
+    if cid in _CODIGOS_OFICINA_RECIBO_LIQ or 'sellado' in texto:
+        return 'oficina'
+    if linea_es_imputacion_alquiler_cuota(it):
+        return 'alquiler'
+    # «Alquiler x Contrato» / similares sin honorarios → alquiler al propietario.
+    if 'alquiler' in nom and 'honorario' not in texto:
+        return 'alquiler'
+    if cid in _CODIGOS_A_FAVOR_RECIBO_LIQ or 'a favor' in texto:
+        return 'a_favor'
+    if 'en contra' in texto or 'descuento' in texto or 'retenci' in texto:
+        return 'en_contra'
+    return 'oficina'
+
+
+def _etiqueta_destino_linea_recibo(destino: str) -> str:
+    return {
+        'alquiler': 'A favor (alquiler)',
+        'honorarios': 'Inmobiliaria (honorarios)',
+        'a_favor': 'A favor del propietario',
+        'en_contra': 'En contra del propietario',
+        'oficina': 'Oficina (no liquidar)',
+    }.get(destino, 'Oficina (no liquidar)')
+
+
+def _asegurar_gastos_desde_lineas_recibo(contrato, movimiento, lineas, sucursal):
+    """
+    Crea (idempotente) GastoPropietario pendientes para líneas a_favor / en_contra del recibo.
+    Anota gasto_id en cada línea. Devuelve lista de dicts para el front.
+    """
+    from inmobiliaria.models import GastoPropietario
+
+    out = []
+    if not contrato or not movimiento or not lineas:
+        return out
+    prop = getattr(contrato, 'propiedad', None)
+    propietario = getattr(prop, 'propietario', None) if prop else None
+    fecha_g = _fecha_cobranza_movimiento(movimiento)
+    for i, lin in enumerate(lineas):
+        destino = lin.get('destino')
+        if destino not in ('a_favor', 'en_contra'):
+            continue
+        try:
+            monto = Decimal(str(lin.get('importe') or 0))
+        except Exception:
+            monto = Decimal('0')
+        if monto <= 0:
+            continue
+        codigo = str(lin.get('codigo') or '')
+        marker = f'[recibo_liq:mov={movimiento.id}:idx={i}:cod={codigo}]'
+        existing = GastoPropietario.objects.filter(
+            liquidacion__isnull=True,
+            sucursal=sucursal,
+            observaciones__contains=marker,
+        ).first()
+        if existing:
+            lin['gasto_id'] = existing.id
+            out.append(_dict_gasto_pendiente(existing))
+            continue
+        tipo = 'ingreso' if destino == 'a_favor' else 'egreso'
+        operacion = 'suma' if destino == 'a_favor' else 'resta'
+        nombre = (lin.get('nombre') or 'Movimiento del recibo')[:200]
+        obs_extra = (lin.get('observaciones') or '').strip()
+        gasto = GastoPropietario.objects.create(
+            propietario=propietario,
+            propiedad=prop,
+            descripcion=nombre,
+            concepto_caja_id=codigo[:20] if codigo else '',
+            monto=monto.quantize(Decimal('0.01')),
+            moneda=getattr(contrato, 'moneda', None) or 'ARS',
+            tipo_movimiento=tipo,
+            operacion_monto=operacion,
+            efecto_inquilino='favor' if destino == 'a_favor' else 'contra',
+            fecha_gasto=fecha_g,
+            observaciones=(
+                f'{marker}\nRecibo cobranza #{movimiento.id}'
+                + (f': {obs_extra}' if obs_extra else '')
+            )[:500],
+            sucursal=sucursal,
+        )
+        lin['gasto_id'] = gasto.id
+        out.append(_dict_gasto_pendiente(gasto))
+    return out
+
+
 def _datos_liquidacion_desde_movimiento_cobro(movimiento, sucursal):
     """
     Arma cuotas e importes cobrados de un recibo de cobranza para liquidar al propietario.
     El monto es el del recibo (líneas de alquiler / monto_este_pago), nunca el precio
     mensual completo de la cuota.
-    Devuelve dict con contrato, cuotas [{id, monto, numero, etiqueta}], fecha_cobranza,
-    conceptos_otros (líneas del recibo que no son alquiler a cuota) y montos.
+    Devuelve dict con contrato, cuotas, lineas_liquidacion (desglose como el recibo),
+    monto_honorarios, conceptos_otros y montos.
     """
     from inmobiliaria.cuotas_imputacion import (
         CONCEPTOS_CUOTA_OBJETIVO,
@@ -32498,8 +32641,10 @@ def _datos_liquidacion_desde_movimiento_cobro(movimiento, sucursal):
         'cuotas': [],
         'cuota_ids': [],
         'monto_propietario': Decimal('0'),
+        'monto_honorarios': Decimal('0'),
         'fecha_cobranza': None,
         'conceptos_otros': [],
+        'lineas_liquidacion': [],
         'movimiento_id': getattr(movimiento, 'id', None),
         'error': '',
     }
@@ -32523,16 +32668,12 @@ def _datos_liquidacion_desde_movimiento_cobro(movimiento, sucursal):
     montos_por_cuota = {}
     total_alquiler_lineas = Decimal('0')
     sin_asignar = Decimal('0')
+    etiquetas_alquiler_por_cuota = {}
 
-    for line in lineas_imputables_desde_movimiento(movimiento):
-        try:
-            imp = parse_decimal_monto(line.get('importe'))
-        except Exception:
-            imp = Decimal('0')
-        if imp <= 0:
-            continue
+    def _asignar_alquiler_a_cuota(line, imp):
+        """Imputa un importe de alquiler a una cuota del contrato."""
+        nonlocal sin_asignar, total_alquiler_lineas
         total_alquiler_lineas += imp
-
         raw_q = str(line.get('cuota_objetivo_id') or '').strip()
         cuota_target = cuotas_by_id.get(int(raw_q)) if raw_q.isdigit() else None
         if cuota_target is None and payload_cuota_id:
@@ -32546,9 +32687,37 @@ def _datos_liquidacion_desde_movimiento_cobro(movimiento, sucursal):
             cuota_target = linked[0]
         if cuota_target is None:
             sin_asignar += imp
-            continue
+            return
         cid = int(cuota_target.id)
         montos_por_cuota[cid] = montos_por_cuota.get(cid, Decimal('0')) + imp
+        et = (texto_linea_concepto(line) or line.get('nombre') or '').strip()
+        if et:
+            etiquetas_alquiler_por_cuota.setdefault(cid, et[:120])
+
+    # Líneas estándar de alquiler/cuota + otras clasificadas como alquiler (ej. «Alquiler x Contrato»).
+    vistos_alquiler = set()
+    for line in lineas_imputables_desde_movimiento(movimiento):
+        try:
+            imp = parse_decimal_monto(line.get('importe'))
+        except Exception:
+            imp = Decimal('0')
+        if imp <= 0:
+            continue
+        vistos_alquiler.add(id(line))
+        _asignar_alquiler_a_cuota(line, imp)
+
+    for line in payload_conceptos_desde_movimiento_detalle(movimiento):
+        if not isinstance(line, dict) or id(line) in vistos_alquiler:
+            continue
+        if _clasificar_linea_recibo_para_liquidacion(line) != 'alquiler':
+            continue
+        try:
+            imp = parse_decimal_monto(line.get('importe'))
+        except Exception:
+            imp = Decimal('0')
+        if imp <= 0:
+            continue
+        _asignar_alquiler_a_cuota(line, imp)
 
     if sin_asignar > 0:
         if len(montos_por_cuota) == 1:
@@ -32560,7 +32729,7 @@ def _datos_liquidacion_desde_movimiento_cobro(movimiento, sucursal):
         elif not montos_por_cuota and linked:
             montos_por_cuota[int(linked[0].id)] = sin_asignar
 
-    # Fallback: monto del recibo (nunca cuota.monto_total = precio del mes).
+    # Fallback: residual del recibo tras honorarios/oficina/a favor/en contra (nunca precio del mes).
     if not montos_por_cuota:
         monto_recibo = total_alquiler_lineas
         if monto_recibo <= 0:
@@ -32573,9 +32742,11 @@ def _datos_liquidacion_desde_movimiento_cobro(movimiento, sucursal):
                 monto_recibo = Decimal(str(recibo.monto_este_pago or 0))
             else:
                 monto_recibo = Decimal(str(getattr(movimiento, 'monto_total', None) or 0))
-            # Restar conceptos del recibo que no son alquiler (honorarios, sellados, etc.).
             for it in payload_conceptos_desde_movimiento_detalle(movimiento):
-                if not isinstance(it, dict) or linea_es_imputacion_alquiler_cuota(it):
+                if not isinstance(it, dict):
+                    continue
+                dest = _clasificar_linea_recibo_para_liquidacion(it)
+                if dest == 'alquiler':
                     continue
                 try:
                     imp_o = parse_decimal_monto(it.get('importe'))
@@ -32592,12 +32763,6 @@ def _datos_liquidacion_desde_movimiento_cobro(movimiento, sucursal):
             elif payload_cuota_id and payload_cuota_id in cuotas_by_id:
                 montos_por_cuota[payload_cuota_id] = monto_recibo.quantize(Decimal('0.01'))
 
-    if not montos_por_cuota:
-        vacio['contrato'] = contrato
-        vacio['fecha_cobranza'] = fecha_cob
-        vacio['error'] = 'El recibo no tiene importes de alquiler imputados a cuota.'
-        return vacio
-
     # Restar lo ya liquidado a cuenta
     liquidados = getattr(contrato.propiedad, '_cache_montos_liq_cuota_0', None)
     if liquidados is None:
@@ -32606,62 +32771,101 @@ def _datos_liquidacion_desde_movimiento_cobro(movimiento, sucursal):
 
     cuotas_out = []
     total_prop = Decimal('0')
-    cuotas_db = {
-        int(c.id): c
-        for c in CuotaMensual.objects.filter(id__in=list(montos_por_cuota), contrato=contrato)
-    }
-    for cid, cobrado in sorted(montos_por_cuota.items()):
-        cq = cuotas_db.get(cid)
-        if not cq:
-            continue
-        ya = Decimal(str((liquidados.get(cid) or {}).get('monto') or 0))
-        saldo = (cobrado - ya).quantize(Decimal('0.01'))
-        if saldo <= Decimal('0.05'):
-            continue
-        total_prop += saldo
-        es_parcial = saldo + Decimal('0.05') < Decimal(str(cq.monto_total or 0))
-        cuotas_out.append({
-            'id': cid,
-            'numero': int(cq.numero_cuota or 0),
-            'monto': str(saldo),
-            'monto_cobrado_recibo': str(cobrado.quantize(Decimal('0.01'))),
-            'monto_cuota': str(Decimal(str(cq.monto_total or 0)).quantize(Decimal('0.01'))),
-            'parcial': es_parcial or ya > Decimal('0.05'),
-            'etiqueta': (
-                f'Cuota {cq.numero_cuota}/{contrato.duracion_meses}'
-                + (' (a cuenta)' if es_parcial or ya > Decimal('0.05') else '')
-            ),
-        })
+    if montos_por_cuota:
+        cuotas_db = {
+            int(c.id): c
+            for c in CuotaMensual.objects.filter(id__in=list(montos_por_cuota), contrato=contrato)
+        }
+        for cid, cobrado in sorted(montos_por_cuota.items()):
+            cq = cuotas_db.get(cid)
+            if not cq:
+                continue
+            ya = Decimal(str((liquidados.get(cid) or {}).get('monto') or 0))
+            saldo = (cobrado - ya).quantize(Decimal('0.01'))
+            if saldo <= Decimal('0.05'):
+                continue
+            total_prop += saldo
+            es_parcial = saldo + Decimal('0.05') < Decimal(str(cq.monto_total or 0))
+            et_recibo = etiquetas_alquiler_por_cuota.get(cid) or ''
+            cuotas_out.append({
+                'id': cid,
+                'numero': int(cq.numero_cuota or 0),
+                'monto': str(saldo),
+                'monto_cobrado_recibo': str(cobrado.quantize(Decimal('0.01'))),
+                'monto_cuota': str(Decimal(str(cq.monto_total or 0)).quantize(Decimal('0.01'))),
+                'parcial': es_parcial or ya > Decimal('0.05'),
+                'etiqueta': (
+                    f'Cuota {cq.numero_cuota}/{contrato.duracion_meses}'
+                    + (' (a cuenta)' if es_parcial or ya > Decimal('0.05') else '')
+                ),
+                'etiqueta_libro': et_recibo or _etiqueta_libro_cuota_mensual(cq),
+            })
 
+    # Desglose completo del recibo (como en el papel): destino de cada línea.
+    from inmobiliaria.decimal_utils import format_monto_argentino as _fmt_ar_linea
+
+    lineas_liquidacion = []
     conceptos_otros = []
-    for it in payload_conceptos_desde_movimiento_detalle(movimiento):
+    monto_honorarios = Decimal('0')
+    for idx, it in enumerate(payload_conceptos_desde_movimiento_detalle(movimiento)):
         if not isinstance(it, dict):
-            continue
-        if linea_es_imputacion_alquiler_cuota(it):
             continue
         cid = _normalizar_codigo_concepto_caja(
             it.get('id') if it.get('id') is not None else it.get('codigo')
         )
-        if cid in CONCEPTOS_CUOTA_OBJETIVO:
-            continue
         try:
             imp = parse_decimal_monto(it.get('importe'))
         except Exception:
             imp = Decimal('0')
         if imp <= 0:
             continue
-        conceptos_otros.append({
+        destino = _clasificar_linea_recibo_para_liquidacion(it)
+        nombre = (it.get('nombre') or it.get('concepto') or '')[:120]
+        obs = (
+            it.get('observaciones') or it.get('obs') or it.get('detalle') or it.get('detalle_l2') or ''
+        )
+        obs = str(obs).strip()[:160]
+        imp_q = imp.quantize(Decimal('0.01'))
+        fila = {
+            'idx': idx,
             'codigo': cid or '',
-            'nombre': (texto_linea_concepto(it) or it.get('nombre') or '')[:120],
-            'importe': str(imp.quantize(Decimal('0.01'))),
-            'pagar_propietario': False,
-        })
+            'nombre': nombre,
+            'observaciones': obs,
+            'importe': str(imp_q),
+            'importe_display': _fmt_ar_linea(imp_q),
+            'destino': destino,
+            'destino_label': _etiqueta_destino_linea_recibo(destino),
+            'gasto_id': None,
+        }
+        lineas_liquidacion.append(fila)
+        if destino == 'honorarios':
+            monto_honorarios += imp
+        if destino in ('honorarios', 'a_favor', 'en_contra', 'oficina'):
+            if cid in CONCEPTOS_CUOTA_OBJETIVO and destino == 'alquiler':
+                continue
+            conceptos_otros.append({
+                'codigo': cid or '',
+                'nombre': (obs or nombre or texto_linea_concepto(it) or '')[:120],
+                'importe': str(imp_q),
+                'destino': destino,
+                'destino_label': fila['destino_label'],
+                'pagar_propietario': destino in ('a_favor', 'alquiler'),
+            })
 
-    if not cuotas_out:
+    tiene_otros = any(
+        lin.get('destino') in ('a_favor', 'en_contra', 'honorarios')
+        for lin in lineas_liquidacion
+    )
+    if not cuotas_out and not tiene_otros:
         vacio['contrato'] = contrato
         vacio['fecha_cobranza'] = fecha_cob
         vacio['conceptos_otros'] = conceptos_otros
-        vacio['error'] = 'Las cuotas de este recibo ya están liquidadas al propietario.'
+        vacio['lineas_liquidacion'] = lineas_liquidacion
+        vacio['monto_honorarios'] = monto_honorarios.quantize(Decimal('0.01'))
+        if montos_por_cuota:
+            vacio['error'] = 'Las cuotas de este recibo ya están liquidadas al propietario.'
+        else:
+            vacio['error'] = 'El recibo no tiene importes de alquiler ni movimientos a liquidar.'
         return vacio
 
     return {
@@ -32670,8 +32874,11 @@ def _datos_liquidacion_desde_movimiento_cobro(movimiento, sucursal):
         'cuotas': cuotas_out,
         'cuota_ids': [c['id'] for c in cuotas_out],
         'monto_propietario': total_prop.quantize(Decimal('0.01')),
+        'monto_honorarios': monto_honorarios.quantize(Decimal('0.01')),
         'fecha_cobranza': fecha_cob,
         'conceptos_otros': conceptos_otros,
+        'lineas_liquidacion': lineas_liquidacion,
+        'solo_movimientos': not bool(cuotas_out),
         'movimiento_id': int(movimiento.id),
         'error': '',
     }

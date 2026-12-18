@@ -34,18 +34,46 @@
                         <input type="hidden" name="movimiento_cobro_id" id="movimiento_cobro_id" value="{{ movimiento_cobro_id|default:'' }}">
                         {{ cuotas_liquidacion_inicial|json_script:"cuotas-liquidacion-inicial-data" }}
                         {% if montos_cuota_desde_recibo %}{{ montos_cuota_desde_recibo|json_script:"montos-cuota-desde-recibo-data" }}{% else %}<script type="application/json" id="montos-cuota-desde-recibo-data">{}</script>{% endif %}
+                        {% if etiquetas_cuota_desde_recibo %}{{ etiquetas_cuota_desde_recibo|json_script:"etiquetas-cuota-desde-recibo-data" }}{% else %}<script type="application/json" id="etiquetas-cuota-desde-recibo-data">{}</script>{% endif %}
+                        {% if gastos_desde_recibo %}{{ gastos_desde_recibo|json_script:"gastos-desde-recibo-data" }}{% else %}<script type="application/json" id="gastos-desde-recibo-data">[]</script>{% endif %}
 
                         {% if aviso_desde_recibo %}
                         <div class="alert alert-warning mb-3">
                             <i class="fas fa-receipt me-2"></i>{{ aviso_desde_recibo }}
-                            {% if conceptos_recibo_otros %}
-                            <div class="small mt-2">
-                                Conceptos del recibo que <strong>no</strong> se incluyen al propietario (podés sumarlos a mano si corresponde):
-                                <ul class="mb-0 mt-1">
-                                    {% for co in conceptos_recibo_otros %}
-                                    <li>{{ co.codigo }} {{ co.nombre }} — ${{ co.importe }}</li>
-                                    {% endfor %}
-                                </ul>
+                            {% if lineas_recibo_liquidacion %}
+                            <div class="table-responsive mt-2 mb-0">
+                                <table class="table table-sm table-bordered bg-white mb-0" style="font-size:0.85rem">
+                                    <thead class="table-light">
+                                        <tr>
+                                            <th>Código</th>
+                                            <th>Concepto</th>
+                                            <th>Observaciones</th>
+                                            <th class="text-end">Importe</th>
+                                            <th>Va a</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {% for lin in lineas_recibo_liquidacion %}
+                                        <tr>
+                                            <td>{{ lin.codigo }}</td>
+                                            <td>{{ lin.nombre }}</td>
+                                            <td class="small">{{ lin.observaciones }}</td>
+                                            <td class="text-end text-nowrap">${{ lin.importe_display|default:lin.importe }}</td>
+                                            <td>
+                                                {% if lin.destino == 'alquiler' or lin.destino == 'a_favor' %}
+                                                <span class="badge bg-success">{{ lin.destino_label }}</span>
+                                                {% elif lin.destino == 'en_contra' %}
+                                                <span class="badge bg-danger">{{ lin.destino_label }}</span>
+                                                {% elif lin.destino == 'honorarios' %}
+                                                <span class="badge bg-primary">{{ lin.destino_label }}</span>
+                                                {% else %}
+                                                <span class="badge bg-secondary">{{ lin.destino_label }}</span>
+                                                {% endif %}
+                                            </td>
+                                        </tr>
+                                        {% endfor %}
+                                    </tbody>
+                                </table>
                             </div>
                             {% endif %}
                         </div>
@@ -193,7 +221,7 @@
                             <div class="col">
                                 <label class="form-label">Monto Total de la Operación <span class="text-danger" id="lbl-req-monto-total">*</span></label>
                                 <input type="text" name="monto_total" id="monto_total" class="form-control input-monto-ar" 
-                                       value="{% if monto_total %}{{ monto_total }}{% endif %}"
+                                       value="{% if monto_total_inicial %}{{ monto_total_inicial }}{% elif monto_total %}{{ monto_total }}{% endif %}"
                                        inputmode="decimal" autocomplete="off" placeholder="0,00">
                                 <small class="form-text text-muted">Sugerido al tildar operaciones; no hace falta si liquidás solo servicios/gastos.</small>
                             </div>
@@ -811,6 +839,18 @@ document.addEventListener('DOMContentLoaded', function() {
         try { return JSON.parse(el.textContent) || {}; } catch (e) { return {}; }
     }
 
+    function etiquetasCuotaDesdeRecibo() {
+        var el = document.getElementById('etiquetas-cuota-desde-recibo-data');
+        if (!el) return {};
+        try { return JSON.parse(el.textContent) || {}; } catch (e) { return {}; }
+    }
+
+    function gastosDesdeRecibo() {
+        var el = document.getElementById('gastos-desde-recibo-data');
+        if (!el) return [];
+        try { return JSON.parse(el.textContent) || []; } catch (e) { return []; }
+    }
+
     function tildarCuotaInicialSiCorresponde() {
         var lista = [];
         var elCuotas = document.getElementById('cuotas-liquidacion-inicial-data');
@@ -823,6 +863,7 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         if (!lista.length) return;
         var montosRecibo = montosCuotaDesdeRecibo();
+        var etiquetasRecibo = etiquetasCuotaDesdeRecibo();
         lista.forEach(function(cid) {
             const cb = document.querySelector(
                 '.operacion-checkbox[data-tipo="contrato_cuota"][data-id="' + cid + '"]'
@@ -832,6 +873,10 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (m != null && m !== '') {
                     // parseFloat del formulario espera punto decimal
                     cb.setAttribute('data-monto-propietario', String(m).replace(',', '.'));
+                }
+                var et = etiquetasRecibo[String(cid)];
+                if (et) {
+                    cb.setAttribute('data-etiqueta-libro', et);
                 }
                 cb.checked = true;
                 cb.dispatchEvent(new Event('change', { bubbles: true }));
@@ -845,7 +890,9 @@ document.addEventListener('DOMContentLoaded', function() {
         });
         if (suma > 0 && typeof montoPropietario !== 'undefined' && montoPropietario) {
             try {
-                if (typeof fmtMontoLocal === 'function') {
+                if (typeof fmtMontoCampoLiq === 'function') {
+                    montoPropietario.value = fmtMontoCampoLiq(suma);
+                } else if (typeof fmtMontoLocal === 'function') {
                     montoPropietario.value = fmtMontoLocal(suma);
                 } else {
                     montoPropietario.value = String(suma.toFixed(2)).replace('.', ',');
@@ -853,6 +900,28 @@ document.addEventListener('DOMContentLoaded', function() {
                 montoPropietario.dispatchEvent(new Event('input', { bubbles: true }));
             } catch (e) {}
         }
+    }
+
+    function incorporarGastosDesdeRecibo() {
+        var gastos = gastosDesdeRecibo();
+        if (!gastos || !gastos.length) return;
+        var propId = propiedadSelect && propiedadSelect.value ? propiedadSelect.value : null;
+        gastos.forEach(function(g) {
+            incorporarGastoRecienCreado(g, propId || g.propiedad_id);
+        });
+        // Mantener honorarios del recibo (no pisarlos con total − propietario).
+        {% if monto_inmobiliaria_inicial %}
+        if (montoInmobiliaria) {
+            montosEditadosManualmente = true;
+            montoInmobiliaria.value = fmtMontoCampoLiq(parseNumeroEsAR('{{ monto_inmobiliaria_inicial }}'));
+        }
+        {% endif %}
+        {% if monto_total_inicial %}
+        if (montoTotal) {
+            montoTotal.value = fmtMontoCampoLiq(parseNumeroEsAR('{{ monto_total_inicial }}'));
+        }
+        {% endif %}
+        actualizarResumenLiquidacion({ preservarMontoProp: true });
     }
 
     function tildarPrincipalInicialSiCorresponde() {
@@ -930,6 +999,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
                 tildarCuotaInicialSiCorresponde();
                 tildarPrincipalInicialSiCorresponde();
+                incorporarGastosDesdeRecibo();
             })
             .catch(function(err) {
                 console.error(err);
