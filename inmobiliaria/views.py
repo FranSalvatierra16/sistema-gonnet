@@ -30488,6 +30488,10 @@ def reporte_asegurado_liquidaciones(request, disponibilidad_id=None):
         )
     )
 
+    # Desde la ficha: solo ese depto/período (no el listado general).
+    if disponibilidad_id:
+        disps = disps.filter(pk=disponibilidad_id)
+
     if filtro_desde and filtro_hasta:
         # Solapa [desde, hasta]
         disps = disps.filter(fecha_inicio__lte=filtro_hasta, fecha_fin__gte=filtro_desde)

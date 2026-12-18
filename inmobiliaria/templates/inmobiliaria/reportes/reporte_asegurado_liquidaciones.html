@@ -13,6 +13,16 @@
         </ol>
     </nav>
 
+    {% if detalle %}
+    <h1 class="h3 mb-2">Asegurado — {{ detalle.disponibilidad.propiedad.direccion }} <span class="text-muted fs-6">#{{ detalle.disponibilidad.propiedad.id }}</span></h1>
+    <p class="text-muted small mb-3">
+        Solo este departamento / período
+        ({{ detalle.disponibilidad.fecha_inicio|date:"d/m/Y" }} → {{ detalle.disponibilidad.fecha_fin|date:"d/m/Y" }}).
+        <a href="{% url 'inmobiliaria:reporte_asegurado_liquidaciones' %}">Ver reporte de todos</a>
+        ·
+        <a href="{% url 'inmobiliaria:propiedad_detalle' detalle.disponibilidad.propiedad.id %}">Volver a la ficha</a>
+    </p>
+    {% else %}
     <h1 class="h3 mb-2">Precio asegurado vs liquidaciones</h1>
     <p class="text-muted small mb-3">
         Cuadro de cierre por disponibilidad asegurada.
@@ -23,11 +33,10 @@
         <strong>Saldo</strong> = diferencia + otros.
         Sin cable ni cochera.
     </p>
+    {% endif %}
 
+    {% if not detalle %}
     <form method="get" class="card card-body border mb-4 py-3">
-        {% if disponibilidad_id %}
-        <input type="hidden" name="detalle" value="1">
-        {% endif %}
         <div class="row g-2 align-items-end">
             <div class="col-auto">
                 <label class="form-label small mb-0" for="filtro_desde">Desde</label>
@@ -57,7 +66,9 @@
             </div>
         </div>
     </form>
+    {% endif %}
 
+    {% if not detalle %}
     <div class="card border mb-4">
         <div class="card-header bg-light d-flex flex-wrap justify-content-between align-items-center gap-2">
             <strong>Cierre — disponibilidades aseguradas</strong>
@@ -156,6 +167,7 @@
         </div>
         {% endif %}
     </div>
+    {% endif %}
 
     {% if detalle %}
     {% with d=detalle.disponibilidad %}
