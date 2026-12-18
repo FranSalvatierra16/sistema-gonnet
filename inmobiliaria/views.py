@@ -35068,6 +35068,32 @@ def _gastos_solo_agregados_manual_liquidacion(propiedad, sucursal):
     return [_dict_gasto_pendiente(g, detalle=(g.observaciones or '').strip()) for g in qs]
 
 
+def _gasto_es_arrastre_de_liquidacion(gasto, liquidacion_id) -> bool:
+    """True si el pendiente es el saldo en contra generado por esa liquidación."""
+    if not gasto or not liquidacion_id:
+        return False
+    try:
+        lid = int(liquidacion_id)
+    except (TypeError, ValueError):
+        return False
+    from inmobiliaria.models.liquidacion import marcador_gasto_liquidacion_pendiente
+
+    obs = gasto.observaciones or ''
+    if marcador_gasto_liquidacion_pendiente(lid) in obs:
+        return True
+    if re.search(rf'liquidacion_pendiente_origen:\s*{lid}\b', obs):
+        return True
+    desc = (gasto.descripcion or '')
+    # «Liquidación Nº 1852 — saldo en contra…» / «N°» / «Nº»
+    if re.search(
+        rf'liquidaci[oó]n\s+n[ºo°\.]*\s*{lid}\b.*saldo\s+en\s+contra',
+        desc,
+        re.IGNORECASE,
+    ):
+        return True
+    return False
+
+
 def _gastos_pendientes_livianos_liquidacion(propiedad, sucursal, excepto_liquidacion_id=None):
     """
     Gastos pendientes para el detalle de liquidación:
@@ -35078,10 +35104,22 @@ def _gastos_pendientes_livianos_liquidacion(propiedad, sucursal, excepto_liquida
     if not propiedad or not sucursal:
         return []
     if _propiedad_sin_gastos_en_liquidacion(propiedad, sucursal):
-        return _gastos_solo_agregados_manual_liquidacion(propiedad, sucursal)
+        # Igual filtrar arrastre de esta liquidación si se coló como «manual».
+        rows = _gastos_solo_agregados_manual_liquidacion(propiedad, sucursal)
+        if excepto_liquidacion_id:
+            rows = [
+                r for r in rows
+                if not re.search(
+                    rf'liquidaci[oó]n\s+n[ºo°\.]*\s*{int(excepto_liquidacion_id)}\b.*saldo\s+en\s+contra',
+                    str(r.get('concepto') or r.get('descripcion') or ''),
+                    re.IGNORECASE,
+                )
+            ]
+        return rows
     from inmobiliaria.models.liquidacion import (
         marcador_gasto_liquidacion_pendiente,
         q_gastos_del_propietario_actual,
+        sync_gasto_saldo_negativo_liquidacion,
     )
 
     q_titular = q_gastos_del_propietario_actual(propiedad)
@@ -35094,12 +35132,20 @@ def _gastos_pendientes_livianos_liquidacion(propiedad, sucursal, excepto_liquida
     ).order_by('-fecha_creacion')
 
     # No mostrar el arrastre de ESTA liquidación en su propio detalle.
-    marker_propia = None
     if excepto_liquidacion_id:
         marker_propia = marcador_gasto_liquidacion_pendiente(excepto_liquidacion_id)
         gastos_saldo_negativo = gastos_saldo_negativo.exclude(
             observaciones__contains=marker_propia
         )
+        # Compactar duplicados del arrastre de esta liquidación.
+        try:
+            from inmobiliaria.models import LiquidacionPropietario as _Liq
+
+            liq_self = _Liq.objects.filter(pk=excepto_liquidacion_id).first()
+            if liq_self:
+                sync_gasto_saldo_negativo_liquidacion(liq_self)
+        except Exception:
+            pass
 
     gastos_manuales = (
         GastoPropietario.objects.filter(
@@ -35116,20 +35162,14 @@ def _gastos_pendientes_livianos_liquidacion(propiedad, sucursal, excepto_liquida
     vistos = set()
     markers_saldo_vistos = set()
     for gasto in gastos_saldo_negativo:
+        if excepto_liquidacion_id and _gasto_es_arrastre_de_liquidacion(gasto, excepto_liquidacion_id):
+            continue
         obs = gasto.observaciones or ''
         # Un solo pendiente por liquidación origen (evita duplicados por reenvío/back).
         m = None
-        for part in obs.split():
-            if part.startswith('liquidacion_pendiente_origen:'):
-                m = part.strip()
-                break
-        if not m and 'liquidacion_pendiente_origen:' in obs:
-            # marker puede ir solo en la 1ª línea
-            for line in obs.splitlines():
-                line = line.strip()
-                if line.startswith('liquidacion_pendiente_origen:'):
-                    m = line
-                    break
+        mm = re.search(r'liquidacion_pendiente_origen:\s*(\d+)', obs)
+        if mm:
+            m = f'liquidacion_pendiente_origen:{mm.group(1)}'
         if m and m in markers_saldo_vistos:
             continue
         if m:
@@ -35138,6 +35178,18 @@ def _gastos_pendientes_livianos_liquidacion(propiedad, sucursal, excepto_liquida
         vistos.add(gasto.id)
     for gasto in gastos_manuales:
         if gasto.id in vistos:
+            continue
+        if excepto_liquidacion_id and _gasto_es_arrastre_de_liquidacion(gasto, excepto_liquidacion_id):
+            continue
+        # Por si el marker falta pero la descripción es el arrastre de esta liq.
+        if excepto_liquidacion_id and _gasto_es_arrastre_de_liquidacion(gasto, excepto_liquidacion_id):
+            continue
+        desc = (gasto.descripcion or '')
+        if excepto_liquidacion_id and re.search(
+            rf'liquidaci[oó]n\s+n[ºo°\.]*\s*{int(excepto_liquidacion_id)}\b',
+            desc,
+            re.IGNORECASE,
+        ):
             continue
         obs = (gasto.observaciones or '').strip()
         out.append(_dict_gasto_pendiente(gasto, detalle=obs))
@@ -37071,8 +37123,19 @@ def detalle_liquidacion(request, liquidacion_id):
     # Si se pagó por caja y quedó mal en «cerrada», pasar a «pagada».
     _asegurar_liquidacion_pagada_si_corresponde(liquidacion)
     liquidacion.refresh_from_db()
-    # Solo lectura en GET: recalcular en memoria sin grabar ni sincronizar gastos.
+    # Recalcular en memoria. Si está Pendiente con saldo en contra, borrar el
+    # arrastre duplicado (solo se genera al confirmar/cerrar/pagar).
     liquidacion._recalcular_monto_a_pagar_fields()
+    if liquidacion.estado == 'pendiente':
+        try:
+            from inmobiliaria.models.liquidacion import sync_gasto_saldo_negativo_liquidacion
+
+            sync_gasto_saldo_negativo_liquidacion(liquidacion)
+        except Exception:
+            logger.exception(
+                'No se pudo limpiar arrastre de liquidación pendiente %s',
+                liquidacion.id,
+            )
 
     division_operaciones = []
     division_meta = {}

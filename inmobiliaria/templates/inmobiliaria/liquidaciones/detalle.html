@@ -50,8 +50,8 @@
             {% if liquidacion.estado == 'pendiente' and liquidacion.monto_a_pagar < 0 %}
             <div class="alert alert-info border-info mb-4" role="alert">
                 <strong>Saldo en contra del propietario ({{ liquidacion.monto_a_pagar|format_importe_moneda:liquidacion.moneda }}).</strong>
-                Este importe ya figura como descuento pendiente para la próxima liquidación de esta propiedad,
-                aunque esta liquidación siga en estado Pendiente.
+                Al confirmar o cerrar esta liquidación, ese importe quedará como descuento
+                para la <strong>próxima</strong> liquidación de esta propiedad.
             </div>
             {% endif %}
 

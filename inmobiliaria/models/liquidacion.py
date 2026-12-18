@@ -1,5 +1,5 @@
 from django.db import models
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 from decimal import Decimal
 from .persona import Propietario
@@ -530,13 +530,18 @@ def sync_gasto_saldo_negativo_liquidacion(liquidacion):
         return None
 
     marker = marcador_gasto_liquidacion_pendiente(liquidacion.id)
-    estados_con_deuda_descontable = ('pendiente', 'cerrada', 'pagada', 'oficina', 'procesada')
+    # Solo al confirmar/cerrar/pagar: mientras está Pendiente no generamos el arrastre
+    # (evita que aparezca en el propio detalle y se duplique al reenviar el form).
+    estados_con_deuda_descontable = ('cerrada', 'pagada', 'oficina', 'procesada')
 
     pendientes_qs = GastoPropietario.objects.filter(
         liquidacion__isnull=True,
-        sucursal=liquidacion.sucursal,
         observaciones__contains=marker,
     )
+    if liquidacion.sucursal_id:
+        pendientes_qs = pendientes_qs.filter(
+            Q(sucursal_id=liquidacion.sucursal_id) | Q(propiedad_id=liquidacion.propiedad_id)
+        )
     cobrado_en_otra = GastoPropietario.objects.filter(
         observaciones__contains=marker,
         liquidacion__isnull=False,
