@@ -32505,8 +32505,12 @@ def _fecha_cobranza_movimiento(movimiento):
 _CODIGOS_HONORARIOS_RECIBO_LIQ = frozenset({'25', '85'})
 # Sellados / depósito / etc.: solo referencia en el desglose.
 _CODIGOS_OFICINA_RECIBO_LIQ = frozenset({'26', '10'})
-# «Gasto x Liquidación» / ítems cobrados a favor del propietario.
-_CODIGOS_A_FAVOR_RECIBO_LIQ = frozenset({'45'})
+# «Gasto x Liquidación» / seña-pago a cuenta a favor / ítems cobrados al propietario.
+_CODIGOS_A_FAVOR_RECIBO_LIQ = frozenset({'45', '48'})
+# Alquiler puro (no seña / pago a cuenta genérico).
+_CODIGOS_ALQUILER_PURO_RECIBO_LIQ = frozenset({
+    '1000', '1', '15', '29', '1290', '100', '1010', '1200', '1100',
+})
 
 
 def _clasificar_linea_recibo_para_liquidacion(it) -> str:
@@ -32515,7 +32519,6 @@ def _clasificar_linea_recibo_para_liquidacion(it) -> str:
     alquiler | honorarios | a_favor | en_contra | oficina
     """
     from inmobiliaria.cuotas_imputacion import (
-        linea_es_imputacion_alquiler_cuota,
         texto_linea_concepto,
         _normalizar_codigo_concepto_caja,
     )
@@ -32527,21 +32530,47 @@ def _clasificar_linea_recibo_para_liquidacion(it) -> str:
     )
     texto = (texto_linea_concepto(it) or '').lower()
     nom = (it.get('nombre') or it.get('concepto') or '').strip().lower()
+    obs = (
+        str(it.get('observaciones') or it.get('obs') or it.get('detalle') or '')
+        .strip()
+        .lower()
+    )
 
     # Honorarios antes que alquiler (ej. «Alquiler x Contrato» + obs HONORARIOS).
     if cid in _CODIGOS_HONORARIOS_RECIBO_LIQ or 'honorario' in texto:
         return 'honorarios'
     if cid in _CODIGOS_OFICINA_RECIBO_LIQ or 'sellado' in texto:
         return 'oficina'
-    if linea_es_imputacion_alquiler_cuota(it):
-        return 'alquiler'
-    # «Alquiler x Contrato» / similares sin honorarios → alquiler al propietario.
-    if 'alquiler' in nom and 'honorario' not in texto:
-        return 'alquiler'
-    if cid in _CODIGOS_A_FAVOR_RECIBO_LIQ or 'a favor' in texto:
+    # Seña / pago a cuenta «A FAVOR INC» → movimiento a favor (no sumar al precio de la cuota).
+    if (
+        cid in _CODIGOS_A_FAVOR_RECIBO_LIQ
+        or 'a favor' in obs
+        or 'a favor' in texto
+        or ('seña' in nom or 'senia' in nom)
+        or (cid == '48')
+    ):
+        if 'en contra' in texto:
+            return 'en_contra'
         return 'a_favor'
     if 'en contra' in texto or 'descuento' in texto or 'retenci' in texto:
         return 'en_contra'
+    # Alquiler a cuota (códigos / nombre), sin seña.
+    if cid in _CODIGOS_ALQUILER_PURO_RECIBO_LIQ:
+        return 'alquiler'
+    if any(
+        k in nom
+        for k in (
+            'alquiler a cobrar',
+            'saldo locaci',
+            'saldo alquiler',
+            'saldo de locaci',
+            'alquiler x',
+            'alquiler por',
+        )
+    ):
+        return 'alquiler'
+    if 'alquiler' in nom and 'honorario' not in texto:
+        return 'alquiler'
     return 'oficina'
 
 
@@ -32625,8 +32654,6 @@ def _datos_liquidacion_desde_movimiento_cobro(movimiento, sucursal):
     """
     from inmobiliaria.cuotas_imputacion import (
         CONCEPTOS_CUOTA_OBJETIVO,
-        lineas_imputables_desde_movimiento,
-        linea_es_imputacion_alquiler_cuota,
         payload_conceptos_desde_movimiento_detalle,
         payload_raiz_desde_movimiento_detalle,
         resolver_cuota_por_mes_texto,
@@ -32694,20 +32721,10 @@ def _datos_liquidacion_desde_movimiento_cobro(movimiento, sucursal):
         if et:
             etiquetas_alquiler_por_cuota.setdefault(cid, et[:120])
 
-    # Líneas estándar de alquiler/cuota + otras clasificadas como alquiler (ej. «Alquiler x Contrato»).
+    # Solo líneas con destino «alquiler» (no seña/a favor/honorarios).
     vistos_alquiler = set()
-    for line in lineas_imputables_desde_movimiento(movimiento):
-        try:
-            imp = parse_decimal_monto(line.get('importe'))
-        except Exception:
-            imp = Decimal('0')
-        if imp <= 0:
-            continue
-        vistos_alquiler.add(id(line))
-        _asignar_alquiler_a_cuota(line, imp)
-
     for line in payload_conceptos_desde_movimiento_detalle(movimiento):
-        if not isinstance(line, dict) or id(line) in vistos_alquiler:
+        if not isinstance(line, dict):
             continue
         if _clasificar_linea_recibo_para_liquidacion(line) != 'alquiler':
             continue
@@ -32717,6 +32734,7 @@ def _datos_liquidacion_desde_movimiento_cobro(movimiento, sucursal):
             imp = Decimal('0')
         if imp <= 0:
             continue
+        vistos_alquiler.add(id(line))
         _asignar_alquiler_a_cuota(line, imp)
 
     if sin_asignar > 0:
