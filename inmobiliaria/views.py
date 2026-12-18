@@ -31356,7 +31356,6 @@ def _resolver_moneda_liquidacion(*, contrato_fk=None, operaciones_incluidas=None
     return monedas.pop() if monedas else normalizar_moneda('ARS')
 
 
-@login_required
 _LIQUIDACION_FORM_UID_SESSION_KEY = 'liquidacion_form_uids_procesados'
 _MAX_LIQUIDACION_FORM_UIDS = 40
 
@@ -31397,6 +31396,7 @@ def _marcar_liquidacion_form_uid(request, uid, liquidacion_id):
     request.session.modified = True
 
 
+@login_required
 def crear_liquidacion(request, reserva_id=None, contrato_id=None):
     """
     Vista para crear una nueva liquidación desde una reserva o un contrato.
