@@ -35068,17 +35068,21 @@ def _gastos_solo_agregados_manual_liquidacion(propiedad, sucursal):
     return [_dict_gasto_pendiente(g, detalle=(g.observaciones or '').strip()) for g in qs]
 
 
-def _gastos_pendientes_livianos_liquidacion(propiedad, sucursal):
+def _gastos_pendientes_livianos_liquidacion(propiedad, sucursal, excepto_liquidacion_id=None):
     """
     Gastos pendientes para el detalle de liquidación:
     saldo en contra, manuales y egresos de caja aún no vinculados.
     En depto oficina: solo los agregados a mano desde liquidación.
+    No lista el saldo generado por la misma liquidación que se está viendo.
     """
     if not propiedad or not sucursal:
         return []
     if _propiedad_sin_gastos_en_liquidacion(propiedad, sucursal):
         return _gastos_solo_agregados_manual_liquidacion(propiedad, sucursal)
-    from inmobiliaria.models.liquidacion import q_gastos_del_propietario_actual
+    from inmobiliaria.models.liquidacion import (
+        marcador_gasto_liquidacion_pendiente,
+        q_gastos_del_propietario_actual,
+    )
 
     q_titular = q_gastos_del_propietario_actual(propiedad)
     gastos_saldo_negativo = GastoPropietario.objects.filter(
@@ -35088,6 +35092,14 @@ def _gastos_pendientes_livianos_liquidacion(propiedad, sucursal):
     ).filter(q_titular).filter(
         Q(sucursal=sucursal) | Q(propiedad=propiedad)
     ).order_by('-fecha_creacion')
+
+    # No mostrar el arrastre de ESTA liquidación en su propio detalle.
+    marker_propia = None
+    if excepto_liquidacion_id:
+        marker_propia = marcador_gasto_liquidacion_pendiente(excepto_liquidacion_id)
+        gastos_saldo_negativo = gastos_saldo_negativo.exclude(
+            observaciones__contains=marker_propia
+        )
 
     gastos_manuales = (
         GastoPropietario.objects.filter(
@@ -35102,7 +35114,26 @@ def _gastos_pendientes_livianos_liquidacion(propiedad, sucursal):
 
     out = []
     vistos = set()
+    markers_saldo_vistos = set()
     for gasto in gastos_saldo_negativo:
+        obs = gasto.observaciones or ''
+        # Un solo pendiente por liquidación origen (evita duplicados por reenvío/back).
+        m = None
+        for part in obs.split():
+            if part.startswith('liquidacion_pendiente_origen:'):
+                m = part.strip()
+                break
+        if not m and 'liquidacion_pendiente_origen:' in obs:
+            # marker puede ir solo en la 1ª línea
+            for line in obs.splitlines():
+                line = line.strip()
+                if line.startswith('liquidacion_pendiente_origen:'):
+                    m = line
+                    break
+        if m and m in markers_saldo_vistos:
+            continue
+        if m:
+            markers_saldo_vistos.add(m)
         out.append(_dict_gasto_saldo_negativo_liquidacion(gasto))
         vistos.add(gasto.id)
     for gasto in gastos_manuales:
@@ -37093,11 +37124,14 @@ def detalle_liquidacion(request, liquidacion_id):
     liq_editable = _liquidacion_permite_editar_movimientos(liquidacion)
 
     # Gastos del departamento aún no incluidos (caja / manuales / saldo en contra).
+    # No incluye el arrastre generado por ESTA liquidación (va a la próxima).
     gastos_pendientes_disponibles = []
     if liq_editable and liquidacion.propiedad_id:
         try:
             gastos_pendientes_disponibles = _gastos_pendientes_livianos_liquidacion(
-                liquidacion.propiedad, liquidacion.sucursal
+                liquidacion.propiedad,
+                liquidacion.sucursal,
+                excepto_liquidacion_id=liquidacion.id,
             )
         except Exception:
             gastos_pendientes_disponibles = []

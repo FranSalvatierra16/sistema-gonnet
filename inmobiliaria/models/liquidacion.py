@@ -571,8 +571,10 @@ def sync_gasto_saldo_negativo_liquidacion(liquidacion):
         f'Saldo en contra del propietario'
     )
 
-    existing = pendientes_qs.first()
+    existing = pendientes_qs.order_by('id').first()
     if existing:
+        # Si hubo duplicados (reenvío / atrás del navegador), dejar uno solo.
+        pendientes_qs.exclude(pk=existing.pk).delete()
         existing.monto = deuda
         existing.descripcion = f'Liquidación Nº {liquidacion.id} — saldo en contra propietario'
         existing.propietario = liquidacion.propietario
