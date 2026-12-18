@@ -1,6 +1,43 @@
 {% extends 'inmobiliaria/base.html' %}
 {% load custom_filters %}
 {% block title %}Carátulas{% endblock %}
+{% block extra_css %}
+<style>
+    .caratulas-tabla-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .caratulas-tabla {
+        width: 100%;
+        min-width: 1280px;
+        table-layout: auto;
+    }
+    .caratulas-tabla th,
+    .caratulas-tabla td {
+        white-space: normal !important;
+        word-break: break-word;
+        vertical-align: top;
+        font-size: 0.9rem;
+        line-height: 1.35;
+        padding: 0.55rem 0.6rem;
+    }
+    .caratulas-tabla .col-tipo { min-width: 9.5rem; }
+    .caratulas-tabla .col-num { min-width: 4.5rem; white-space: nowrap !important; }
+    .caratulas-tabla .col-fechas { min-width: 7.5rem; }
+    .caratulas-tabla .col-nombre { min-width: 11rem; }
+    .caratulas-tabla .col-dir { min-width: 12rem; }
+    .caratulas-tabla .col-importe { min-width: 7rem; white-space: nowrap !important; }
+    .caratulas-tabla .col-estado { min-width: 8rem; }
+    .caratulas-tabla .col-accion {
+        min-width: 9rem;
+        position: sticky;
+        right: 0;
+        background: #fff;
+        box-shadow: -6px 0 8px -6px rgba(0,0,0,.18);
+        z-index: 1;
+    }
+    .caratulas-tabla thead .col-accion { background: #f8f9fa; z-index: 2; }
+    .caratulas-tabla tr.table-success .col-accion { background: #d1e7dd; }
+    .caratulas-ayuda li { margin-bottom: 0.2rem; }
+</style>
+{% endblock %}
 {% block content %}
 <div class="container-fluid py-4">
     <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 gap-2">
@@ -100,78 +137,85 @@
                     <a class="btn btn-outline-primary btn-sm" href="{% url 'inmobiliaria:lista_caratulas' %}?todo=1&q={{ q|urlencode }}&operacion={{ operacion|urlencode }}&tipo={{ tipo_filtro|urlencode }}&liquidacion={{ liquidacion_filtro|urlencode }}&estado_caratula={{ estado_caratula_filtro|urlencode }}">Todo</a>
                 </div>
             </form>
-            <p class="small text-muted mb-0 mt-2">
-                El rango <strong>Desde / Hasta</strong> filtra por <strong>fecha de la operación</strong>
-                (día en que se cargó la reserva o la fecha de operación del contrato), no por fechas de entrada/salida del alquiler.
-                Por defecto muestra <strong>hoy</strong>.
-                Si escribís en <strong>Buscar</strong> o en <strong>N° operación</strong>, se ignora Desde / Hasta.
-                En <strong>Buscar</strong> podés usar apellido del inquilino/cliente, <strong>nombre de la propiedad</strong>, dirección o propietario.
-                Mientras escribís aparecen sugerencias con los nombres de las propiedades.
-                El listado va en orden cronológico (primera operación cargada arriba, con hora).
-                La columna <strong>Alquiler</strong> es la entrada y la salida, para ubicar la operación sin abrirla.
-                Las filas en <span class="badge bg-success">verde</span> ya tienen liquidación al propietario.
-                En <strong>Estado</strong>, <em>Cobrada</em> es el cobro de la operación (no el pago al propietario).
-                La liquidación puede decir <span class="badge bg-warning text-dark">sin pagar</span> o <span class="badge bg-success">pagada</span>.
-                La columna <strong>Operación</strong> indica si la carátula está <span class="badge bg-warning text-dark">Pendiente</span> o <span class="badge bg-success">Confirmada</span> (botón en cada carátula).
-            </p>
+            <ul class="small text-muted mb-0 mt-2 caratulas-ayuda ps-3">
+                <li><strong>Desde / Hasta</strong> filtra por fecha de la operación (carga), no por entrada/salida del alquiler. Por defecto: <strong>hoy</strong>.</li>
+                <li>Si usás <strong>Buscar</strong> o <strong>N° operación</strong>, se ignora Desde / Hasta.</li>
+                <li>En <strong>Buscar</strong>: cliente, nombre de propiedad, dirección o propietario (con sugerencias al escribir).</li>
+                <li>Orden cronológico (primera operación arriba, con hora). <strong>Alquiler</strong> = entrada y salida.</li>
+                <li>Filas <span class="badge bg-success">verdes</span>: ya hay liquidación al propietario. <em>Cobrada</em> = cobro de la operación (no pago al dueño).</li>
+                <li>Para <strong>abrir</strong> la carátula: tocá <span class="badge bg-warning text-dark">Pendiente</span> / <span class="badge bg-success">Confirmada</span> o el nombre en Carátula.</li>
+            </ul>
             {% if total_filas is not None %}
             <p class="small mb-0 mt-2"><strong>{{ total_filas }}</strong> operación{{ total_filas|pluralize:"es" }} con los filtros actuales.</p>
             {% endif %}
         </div>
     </div>
 
-    <div class="table-responsive card shadow-sm">
-        <table class="table table-hover table-sm mb-0 align-middle">
+    <div class="card shadow-sm caratulas-tabla-wrap">
+        <table class="table table-hover mb-0 caratulas-tabla">
             <thead class="table-light">
                 <tr>
-                    <th>Tipo</th>
-                    <th>Nº</th>
-                    <th>Fecha op.</th>
-                    <th>Alquiler</th>
-                    <th>Carátula</th>
-                    <th>Propietario</th>
-                    <th>Dirección</th>
+                    <th class="col-tipo">Tipo</th>
+                    <th class="col-num">Nº</th>
+                    <th class="col-fechas">Fecha op.</th>
+                    <th class="col-fechas">Alquiler</th>
+                    <th class="col-nombre">Carátula</th>
+                    <th class="col-nombre">Propietario</th>
+                    <th class="col-dir">Dirección</th>
                     <th>Piso / Dto</th>
                     <th>Ficha</th>
                     <th>Carpeta</th>
-                    <th class="text-end">Importe</th>
-                    <th>Estado</th>
-                    <th>Operación</th>
-                    <th></th>
+                    <th class="col-importe text-end">Importe</th>
+                    <th class="col-estado">Estado</th>
+                    <th class="col-accion">Operación</th>
                 </tr>
             </thead>
             <tbody>
                 {% for f in filas %}
+                {% if f.kind == 'reserva' %}
+                {% url 'inmobiliaria:caratula_reserva' f.pk as url_entrar_caratula %}
+                {% else %}
+                {% url 'inmobiliaria:caratula_contrato' f.pk as url_entrar_caratula %}
+                {% endif %}
                 <tr class="{% if f.tiene_liquidacion %}table-success{% endif %}">
-                    <td>
+                    <td class="col-tipo">
                         {% if f.kind == 'reserva' %}
-                        <span class="badge bg-info text-dark">{{ f.tipo_display|default:f.tipo }}</span>
+                        <span class="badge bg-info text-dark text-wrap">{{ f.tipo_display|default:f.tipo }}</span>
                         {% else %}
-                        <span class="badge bg-dark">{{ f.tipo_display|default:f.tipo }}</span>
+                        <span class="badge bg-dark text-wrap">{{ f.tipo_display|default:f.tipo }}</span>
                         {% endif %}
                     </td>
-                    <td><strong>{{ f.numero_display|default:f.numero }}</strong></td>
-                    <td>{{ f.fecha|date:"d/m/Y" }}{% if f.sort_instante %} <span class="text-muted">{{ f.sort_instante|date:"H:i" }}</span>{% endif %}</td>
-                    <td class="text-nowrap small">
-                        {% if f.fecha_desde %}{{ f.fecha_desde|date:"d/m/Y" }}{% else %}—{% endif %}
-                        {% if f.fecha_hasta %} – {{ f.fecha_hasta|date:"d/m/Y" }}{% endif %}
+                    <td class="col-num"><strong>{{ f.numero_display|default:f.numero }}</strong></td>
+                    <td class="col-fechas">
+                        {{ f.fecha|date:"d/m/Y" }}{% if f.sort_instante %}<br><span class="text-muted">{{ f.sort_instante|date:"H:i" }}</span>{% endif %}
                     </td>
-                    <td>{{ f.caratula }}</td>
-                    <td class="small">
+                    <td class="col-fechas">
+                        {% if f.fecha_desde %}{{ f.fecha_desde|date:"d/m/Y" }}{% else %}—{% endif %}
+                        {% if f.fecha_hasta %}<br>{{ f.fecha_hasta|date:"d/m/Y" }}{% endif %}
+                    </td>
+                    <td class="col-nombre">
+                        <a href="{{ url_entrar_caratula }}{% if lista_ver_qs %}?{{ lista_ver_qs }}{% endif %}" class="fw-semibold text-decoration-none">
+                            {{ f.caratula }}
+                        </a>
+                    </td>
+                    <td class="col-nombre">
                         <strong>{{ f.propietario_nombre }}</strong>
                     </td>
-                    <td class="small">{{ f.direccion|truncatechars:48 }}</td>
-                    <td class="small text-muted">{{ f.piso_dto }}</td>
+                    <td class="col-dir">
+                        {{ f.direccion }}
+                        {% if f.propiedad_sub %}<br><span class="text-muted small">{{ f.propiedad_sub }}</span>{% endif %}
+                    </td>
+                    <td>{{ f.piso_dto }}</td>
                     <td><code>{{ f.ficha }}</code></td>
-                    <td class="text-nowrap">
+                    <td>
                         {% if f.kind == 'contrato' %}
                         <strong>{{ f.carpeta|default:"—" }}</strong>
                         {% else %}
                         <span class="text-muted">{{ f.carpeta|default:"—" }}</span>
                         {% endif %}
                     </td>
-                    <td class="text-end text-nowrap small fw-semibold">{{ f.importe_locacion|format_importe_moneda:f.moneda }}</td>
-                    <td class="small">
+                    <td class="col-importe text-end fw-semibold">{{ f.importe_locacion|format_importe_moneda:f.moneda }}</td>
+                    <td class="col-estado">
                         {% if f.estado_codigo == 'rescindido' %}
                         <span class="badge bg-danger">Rescindido</span>
                         {% elif f.estado_codigo == 'finalizado' %}
@@ -192,33 +236,25 @@
                         <br><span class="badge bg-light text-dark border">Liq. pendiente</span>
                         {% endif %}
                     </td>
-                    <td class="small">
+                    <td class="col-accion">
                         {% if f.eliminada or f.estado_codigo == 'eliminada' %}
                         <span class="badge bg-secondary">Eliminada</span>
                         {% elif f.estado_codigo == 'rescindido' or f.estado == 'Rescindido' %}
                         <span class="badge bg-danger">Rescindido</span>
                         {% elif f.estado_operacion_caratula == 'confirmada' %}
-                        <span class="badge bg-success">Confirmada</span>
+                        <a class="btn btn-sm btn-success" href="{{ url_entrar_caratula }}{% if lista_ver_qs %}?{{ lista_ver_qs }}{% endif %}" title="Abrir carátula">Confirmada</a>
                         {% else %}
-                        <span class="badge bg-warning text-dark">Pendiente</span>
+                        <a class="btn btn-sm btn-warning" href="{{ url_entrar_caratula }}{% if lista_ver_qs %}?{{ lista_ver_qs }}{% endif %}" title="Abrir carátula">Pendiente</a>
                         {% endif %}
-                    </td>
-                    <td class="text-nowrap">
-                        {% if f.kind == 'reserva' %}
-                        <a class="btn btn-sm btn-outline-primary" href="{% url 'inmobiliaria:caratula_reserva' f.pk %}{% if lista_ver_qs %}?{{ lista_ver_qs }}{% endif %}">Ver</a>
-                        {% if puede_imprimir_caratula %}
+                        {% if f.kind == 'reserva' and puede_imprimir_caratula %}
                         <a class="btn btn-sm btn-outline-secondary" href="{% url 'inmobiliaria:imprimir_caratula_reserva' f.pk %}" target="_blank" rel="noopener" title="Imprimir carátula"><i class="fas fa-print"></i></a>
-                        {% endif %}
-                        {% else %}
-                        <a class="btn btn-sm btn-outline-primary" href="{% url 'inmobiliaria:caratula_contrato' f.pk %}{% if lista_ver_qs %}?{{ lista_ver_qs }}{% endif %}">Ver</a>
-                        {% if puede_imprimir_caratula and f.puede_imprimir_caratula %}
+                        {% elif f.kind != 'reserva' and puede_imprimir_caratula and f.puede_imprimir_caratula %}
                         <a class="btn btn-sm btn-outline-secondary" href="{% url 'inmobiliaria:imprimir_caratula_contrato' f.pk %}" target="_blank" rel="noopener" title="Imprimir carátula"><i class="fas fa-print"></i></a>
-                        {% endif %}
                         {% endif %}
                     </td>
                 </tr>
                 {% empty %}
-                <tr><td colspan="14" class="text-center text-muted py-4">No hay operaciones con los filtros actuales.</td></tr>
+                <tr><td colspan="13" class="text-center text-muted py-4">No hay operaciones con los filtros actuales.</td></tr>
                 {% endfor %}
             </tbody>
         </table>

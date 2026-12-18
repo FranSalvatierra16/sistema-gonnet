@@ -2804,6 +2804,7 @@ def _enriquecer_cuotas_liquidacion(cuotas_list, contrato, sucursal, movimientos=
             c.liquidacion_estado = liq.get_estado_display()
             c.liquidacion_url = reverse('inmobiliaria:detalle_liquidacion', args=[liq.id])
             c.url_liquidar = None
+            c.url_liquidar_mes = None
             c.liquidacion_bloqueo_id = None
             c.es_anticipada_liquidable = False
             c.mostrar_btn_liquidar = False
@@ -2848,6 +2849,11 @@ def _enriquecer_cuotas_liquidacion(cuotas_list, contrato, sucursal, movimientos=
                 reverse('inmobiliaria:detalle_liquidacion', args=[liq.id]) if liq else None
             )
             c.liquidacion_bloqueo_id = None
+            # Siempre ofrecer liquidar SOLO este mes (monto de la cuota).
+            c.url_liquidar_mes = (
+                reverse('inmobiliaria:crear_liquidacion_contrato', args=[contrato.id])
+                + f'?cuotas={int(c.id)}'
+            )
             mid = _movimiento_cobro_liquidable_para_cuota(c, sucursal, movimientos=movs)
             if mid:
                 c.url_liquidar = (
@@ -2869,6 +2875,7 @@ def _enriquecer_cuotas_liquidacion(cuotas_list, contrato, sucursal, movimientos=
             c.liquidacion_estado = ''
             c.liquidacion_url = None
             c.url_liquidar = None
+            c.url_liquidar_mes = None
             c.liquidacion_bloqueo_id = None
             c.es_anticipada_liquidable = False
             c.mostrar_btn_liquidar = False

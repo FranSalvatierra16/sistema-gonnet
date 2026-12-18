@@ -98,7 +98,8 @@ class HistorialDisponibilidad(models.Model):
     class Meta:
         verbose_name = _("Historial de Disponibilidad")
         verbose_name_plural = _("Historial de Disponibilidades")
-        ordering = ['fecha_inicio', 'fecha_fin']  # ✅ ORDENAR POR FECHA CRONOLÓGICA
+        # UI del historial: más nuevo arriba (coincide con detalle / ver_historial).
+        ordering = ['-fecha_inicio', '-fecha_fin']
 
     def __str__(self):
         return f"{self.propiedad} - {self.estado} - {self.fecha_inicio} al {self.fecha_fin}"

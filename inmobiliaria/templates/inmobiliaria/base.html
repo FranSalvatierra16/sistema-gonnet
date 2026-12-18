@@ -277,25 +277,57 @@
     {% block extra_js %}{% endblock %}
     {% block javascript %}
     <script>
-        var inactivityTime = function () {
-            var time;
-            window.onload = resetTimer;
-            document.onmousemove = resetTimer;
-            document.onkeypress = resetTimer;
-            document.onscroll = resetTimer;
-            document.onclick = resetTimer;
+        (function () {
+            // Misma ventana de inactividad que SESSION_COOKIE_AGE (2 h).
+            // Actividad en CUALQUIER pestaña reinicia el timer de todas (localStorage).
+            var IDLE_MS = 7200000;
+            var STORAGE_KEY = 'gonnet_last_activity';
+            var LOGOUT_URL = "{% url 'inmobiliaria:logout' %}";
+            var timer = null;
+            var lastWrite = 0;
 
-            function logout() {
-                window.location.href = "{% url 'inmobiliaria:logout' %}";
+            function schedule() {
+                clearTimeout(timer);
+                timer = setTimeout(maybeLogout, IDLE_MS);
             }
 
-            function resetTimer() {
-                clearTimeout(time);
-                time = setTimeout(logout, 1200000)  // 20 minutos en milisegundos
+            function markActivity() {
+                schedule();
+                var now = Date.now();
+                if (now - lastWrite < 2000) return;
+                lastWrite = now;
+                try {
+                    localStorage.setItem(STORAGE_KEY, String(now));
+                } catch (e) {}
             }
-        };
 
-        inactivityTime();
+            function maybeLogout() {
+                try {
+                    var last = parseInt(localStorage.getItem(STORAGE_KEY) || '0', 10);
+                    if (last && (Date.now() - last) < IDLE_MS - 1000) {
+                        schedule();
+                        return;
+                    }
+                } catch (e) {}
+                window.location.href = LOGOUT_URL;
+            }
+
+            window.addEventListener('storage', function (e) {
+                if (e.key === STORAGE_KEY && e.newValue) {
+                    schedule();
+                }
+            });
+
+            ['mousemove', 'mousedown', 'keydown', 'scroll', 'touchstart', 'click'].forEach(function (ev) {
+                document.addEventListener(ev, markActivity, { passive: true });
+            });
+            window.addEventListener('focus', markActivity);
+            document.addEventListener('visibilitychange', function () {
+                if (!document.hidden) markActivity();
+            });
+
+            markActivity();
+        })();
     </script>
     <script>
     document.addEventListener('DOMContentLoaded', function() {

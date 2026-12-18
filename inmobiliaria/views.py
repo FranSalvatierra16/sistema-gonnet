@@ -3717,7 +3717,9 @@ def propiedad_detalle(request, propiedad_id):
             primera_reserva = propiedad.reservas.filter(eliminada=False).first()
             if primera_reserva:
                 primera_reserva.reconstruir_historial_cronologico()
-                historiales_qs = HistorialDisponibilidad.objects.filter(propiedad=propiedad).order_by('fecha_inicio', 'fecha_fin')
+                historiales_qs = HistorialDisponibilidad.objects.filter(propiedad=propiedad).order_by(
+                    '-fecha_inicio', '-fecha_fin'
+                )
                 seen = set()
                 historiales = []
                 for h in historiales_qs:
@@ -7981,10 +7983,10 @@ def gestionar_precios(request, propiedad_id):
     # Obtener la última disponibilidad agregada
     ultima_disponibilidad = propiedad.disponibilidades.order_by('-id').first()
     
-    # Obtener el historial de disponibilidad
+    # Obtener el historial de disponibilidad (misma regla que ficha: más nuevo arriba)
     historiales = HistorialDisponibilidad.objects.filter(
         propiedad=propiedad
-    ).order_by('fecha_inicio', 'fecha_fin')
+    ).order_by('-fecha_inicio', '-fecha_fin')
     
     return render(request, 'inmobiliaria/propiedades/gestionar_precios.html', {
         'propiedad': propiedad,
@@ -31355,6 +31357,46 @@ def _resolver_moneda_liquidacion(*, contrato_fk=None, operaciones_incluidas=None
 
 
 @login_required
+_LIQUIDACION_FORM_UID_SESSION_KEY = 'liquidacion_form_uids_procesados'
+_MAX_LIQUIDACION_FORM_UIDS = 40
+
+
+def _liquidacion_form_uid_ya_procesado(request, uid):
+    """Devuelve el id de liquidación ya creada con ese form_uid, o None."""
+    uid = (uid or '').strip()
+    if not uid or len(uid) > 64:
+        return None
+    data = request.session.get(_LIQUIDACION_FORM_UID_SESSION_KEY) or {}
+    if not isinstance(data, dict):
+        return None
+    val = data.get(uid)
+    if val is None:
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _marcar_liquidacion_form_uid(request, uid, liquidacion_id):
+    """Registra form_uid → liquidacion_id para no recrear al reenviar el POST (atrás del navegador)."""
+    uid = (uid or '').strip()
+    if not uid:
+        return
+    try:
+        lid = int(liquidacion_id)
+    except (TypeError, ValueError):
+        return
+    raw = request.session.get(_LIQUIDACION_FORM_UID_SESSION_KEY)
+    data = dict(raw) if isinstance(raw, dict) else {}
+    data[uid] = lid
+    if len(data) > _MAX_LIQUIDACION_FORM_UIDS:
+        for k in list(data.keys())[: max(0, len(data) - _MAX_LIQUIDACION_FORM_UIDS)]:
+            data.pop(k, None)
+    request.session[_LIQUIDACION_FORM_UID_SESSION_KEY] = data
+    request.session.modified = True
+
+
 def crear_liquidacion(request, reserva_id=None, contrato_id=None):
     """
     Vista para crear una nueva liquidación desde una reserva o un contrato.
@@ -31396,6 +31438,16 @@ def crear_liquidacion(request, reserva_id=None, contrato_id=None):
 
     if request.method == 'POST':
         try:
+            form_uid = (request.POST.get('form_uid') or '').strip()
+            liq_ya = _liquidacion_form_uid_ya_procesado(request, form_uid)
+            if liq_ya:
+                messages.info(
+                    request,
+                    f'Esa liquidación ya estaba guardada (#{liq_ya}). '
+                    'No se creó otra al volver atrás o reenviar el formulario.',
+                )
+                return redirect('inmobiliaria:detalle_liquidacion', liquidacion_id=liq_ya)
+
             def parse_decimal_es(valor):
                 return parse_decimal_monto(valor or '0')
 
@@ -32083,6 +32135,7 @@ def crear_liquidacion(request, reserva_id=None, contrato_id=None):
                     else:
                         msg_ok += f' Pendiente al propietario: ${sal["pendiente"]:,.2f}.'
             messages.success(request, msg_ok)
+            _marcar_liquidacion_form_uid(request, form_uid, liquidacion.id)
             return redirect('inmobiliaria:detalle_liquidacion', liquidacion_id=liquidacion.id)
 
         except Exception as e:
@@ -32153,6 +32206,8 @@ def crear_liquidacion(request, reserva_id=None, contrato_id=None):
             {str(c['id']): c['monto'] for c in (datos_cobro or {}).get('cuotas') or []}
         ),
         'conceptos_recibo_otros': (datos_cobro or {}).get('conceptos_otros') or [],
+        # Evita duplicar liquidación si el navegador reenvía el POST al volver atrás.
+        'form_uid': str(uuid.uuid4()),
     }
 
     if reserva:

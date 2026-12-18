@@ -20,6 +20,9 @@
                     <form method="POST" id="formCrearLiquidacion" novalidate
                           {% if liquidacion_editando %}action="{% url 'inmobiliaria:editar_liquidacion' liquidacion_editando.id %}"{% endif %}>
                         {% csrf_token %}
+                        {% if not liquidacion_editando %}
+                        <input type="hidden" name="form_uid" value="{{ form_uid }}">
+                        {% endif %}
                         {% if liquidacion_editando %}
                         <input type="hidden" name="liquidacion_id" value="{{ liquidacion_editando.id }}">
                         {{ edit_bootstrap|json_script:"liquidacion-edit-bootstrap" }}
@@ -3071,16 +3074,23 @@ document.addEventListener('DOMContentLoaded', function() {
     const formCrearLiquidacion = document.getElementById('formCrearLiquidacion');
     const btnCrearLiquidacion = document.getElementById('btn_crear_liquidacion');
     if (formCrearLiquidacion) {
+        var liquidacionSubmitEnCurso = false;
         formCrearLiquidacion.addEventListener('submit', function(e) {
+            if (liquidacionSubmitEnCurso) {
+                e.preventDefault();
+                return false;
+            }
             if (!window.prepararFormulario()) {
                 e.preventDefault();
                 return false;
             }
+            liquidacionSubmitEnCurso = true;
             if (btnCrearLiquidacion) {
                 btnCrearLiquidacion.disabled = true;
                 btnCrearLiquidacion.dataset.originalHtml = btnCrearLiquidacion.innerHTML;
                 btnCrearLiquidacion.innerHTML = '<i class="fas fa-spinner fa-spin me-2"></i>Guardando...';
                 window.setTimeout(function() {
+                    liquidacionSubmitEnCurso = false;
                     btnCrearLiquidacion.disabled = false;
                     if (btnCrearLiquidacion.dataset.originalHtml) {
                         btnCrearLiquidacion.innerHTML = btnCrearLiquidacion.dataset.originalHtml;
@@ -3088,6 +3098,15 @@ document.addEventListener('DOMContentLoaded', function() {
                 }, 90000);
             }
             return true;
+        });
+        // Si el navegador restaura la página desde caché (atrás), no dejar el botón trabado.
+        window.addEventListener('pageshow', function(ev) {
+            if (!ev.persisted) return;
+            liquidacionSubmitEnCurso = false;
+            if (btnCrearLiquidacion && btnCrearLiquidacion.dataset.originalHtml) {
+                btnCrearLiquidacion.disabled = false;
+                btnCrearLiquidacion.innerHTML = btnCrearLiquidacion.dataset.originalHtml;
+            }
         });
     }
 

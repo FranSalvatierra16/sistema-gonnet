@@ -137,10 +137,35 @@
                                         {% endif %}
                                     </td>
                                     <td class="text-end text-nowrap">
-                                        {% if c.liq_estado == 'pendiente' and c.mostrar_btn_liquidar %}
-                                        <a href="{{ c.url_liquidar }}" class="btn btn-sm btn-warning me-1" title="{% if c.liq_desde_recibo %}Liquidar lo cobrado en el recibo{% elif c.liq_es_grupo_recibo %}Liquidar todas las cuotas del mismo recibo{% else %}Crear liquidación de este mes{% endif %}">
-                                            <i class="fas fa-hand-holding-usd me-1"></i>{% if c.liq_desde_recibo or c.liq_es_grupo_recibo %}Liquidar recibo{% elif c.liq_parcial %}Liquidar saldo{% else %}Liquidar{% endif %}
+                                        {% if c.liq_estado == 'pendiente' %}
+                                        {% if c.mostrar_btn_liquidar and c.liq_desde_recibo %}
+                                        <a href="{{ c.url_liquidar }}" class="btn btn-sm btn-warning me-1" title="Liquidar lo cobrado en el recibo (puede incluir más que el mes)">
+                                            <i class="fas fa-receipt me-1"></i>Liquidar recibo
                                         </a>
+                                        {% if c.url_liquidar_mes %}
+                                        <a href="{{ c.url_liquidar_mes }}" class="btn btn-sm btn-outline-warning me-1" title="Liquidar solo el monto de este mes ({{ c.monto_total|format_importe_moneda:contrato.moneda }})">
+                                            <i class="fas fa-calendar-alt me-1"></i>Liquidar mes
+                                        </a>
+                                        {% endif %}
+                                        {% elif c.mostrar_btn_liquidar and c.liq_es_grupo_recibo %}
+                                        <a href="{{ c.url_liquidar }}" class="btn btn-sm btn-warning me-1" title="Liquidar todas las cuotas del mismo recibo">
+                                            <i class="fas fa-receipt me-1"></i>Liquidar recibo
+                                        </a>
+                                        {% if c.url_liquidar_mes %}
+                                        <a href="{{ c.url_liquidar_mes }}" class="btn btn-sm btn-outline-warning me-1" title="Liquidar solo este mes">
+                                            <i class="fas fa-calendar-alt me-1"></i>Liquidar mes
+                                        </a>
+                                        {% endif %}
+                                        {% elif c.mostrar_btn_liquidar %}
+                                        <a href="{{ c.url_liquidar }}" class="btn btn-sm btn-warning me-1" title="Crear liquidación de este mes">
+                                            <i class="fas fa-hand-holding-usd me-1"></i>{% if c.liq_parcial %}Liquidar saldo{% else %}Liquidar mes{% endif %}
+                                        </a>
+                                        {% elif c.url_liquidar_mes %}
+                                        {# Mes incluido en un recibo grupal: igual se puede liquidar solo este mes #}
+                                        <a href="{{ c.url_liquidar_mes }}" class="btn btn-sm btn-outline-warning me-1" title="Liquidar solo el monto de este mes">
+                                            <i class="fas fa-calendar-alt me-1"></i>Liquidar mes
+                                        </a>
+                                        {% endif %}
                                         {% endif %}
                                         {% if c.estado == 'pagada' or c.estado == 'pagada_con_mora' %}
                                             <a href="{% url 'inmobiliaria:crear_pago_cuota_operacion' c.id %}?solo_servicios=1" class="btn btn-sm btn-outline-success me-1" title="Cobrar servicios u otros conceptos de este mes (sin marcar de nuevo el alquiler)">
