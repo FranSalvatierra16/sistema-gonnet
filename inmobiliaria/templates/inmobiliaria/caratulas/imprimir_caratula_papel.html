@@ -206,7 +206,7 @@
         <button type="button" onclick="window.print()">Imprimir / PDF</button>
     </div>
 
-    <h1 class="rubro">{{ rubro_title }}{% if depto_asegurado %}<span class="marca-asegurado" title="Departamento asegurado"> A</span>{% endif %}</h1>
+    <h1 class="rubro">{{ rubro_title }}{% if marca_depto == 'T' %}<span class="marca-asegurado" title="Tomado (asegurado)"> T</span>{% elif marca_depto == 'A' %}<span class="marca-asegurado" title="Autorizado (precio de toma)"> A</span>{% endif %}</h1>
 
     <div class="meta-grid">
         <div><strong>Nº OPERACIÓN</strong><span class="meta-valor meta-valor-numero">{{ numero_display }}</span></div>

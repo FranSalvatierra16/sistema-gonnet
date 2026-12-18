@@ -65,6 +65,33 @@ def _operacion_en_periodo_asegurado(propiedad, fecha_inicio, fecha_fin):
     ).exists()
 
 
+def _propiedad_tiene_precio_toma(propiedad):
+    """True si la propiedad tiene precio de toma (paquete o diario) cargado."""
+    if not propiedad:
+        return False
+    from django.db.models import Q
+    from inmobiliaria.models import Precio
+
+    prop_id = getattr(propiedad, 'pk', None) or getattr(propiedad, 'id', None) or propiedad
+    return Precio.objects.filter(propiedad_id=prop_id).filter(
+        Q(precio_toma__gt=0) | Q(precio_dia_toma__gt=0)
+    ).exists()
+
+
+def _marca_depto_caratula(propiedad, fecha_inicio, fecha_fin):
+    """
+    Letra en carátula:
+    - T = Tomado (asegurado en el período)
+    - A = Autorizado (tiene precio de toma)
+    - '' = oficina / resto
+    """
+    if _operacion_en_periodo_asegurado(propiedad, fecha_inicio, fecha_fin):
+        return 'T'
+    if _propiedad_tiene_precio_toma(propiedad):
+        return 'A'
+    return ''
+
+
 # Evita cargar miles de filas en memoria al listar carátulas sin filtro de texto.
 LISTA_CARATULAS_MAX_FILAS = 2000
 
@@ -3832,7 +3859,7 @@ def _build_legacy_reserva(
         'muestra_locacion_mensual': False,
         'carpeta': '—',
         'tipo_operacion_str': tipo_operacion_str,
-        'depto_asegurado': _operacion_en_periodo_asegurado(
+        'marca_depto': _marca_depto_caratula(
             prop, reserva.fecha_inicio, reserva.fecha_fin
         ),
     }
@@ -4013,7 +4040,7 @@ def _build_legacy_contrato(
         'muestra_locacion_mensual': True,
         'carpeta': _normalizar_carpeta(carpeta_override) if carpeta_override else '—',
         'tipo_operacion_str': tipo_label,
-        'depto_asegurado': _operacion_en_periodo_asegurado(
+        'marca_depto': _marca_depto_caratula(
             prop, contrato.fecha_inicio, contrato.fecha_fin
         ),
     }
@@ -5710,7 +5737,7 @@ def imprimir_caratula_reserva(request, reserva_id):
         ),
         'cliente_nombre': _nombre_cliente_papel(reserva.cliente),
         'cl': cl,
-        'depto_asegurado': cl.get('depto_asegurado', False),
+        'marca_depto': cl.get('marca_depto') or '',
         'fecha_desde': reserva.fecha_inicio,
         'fecha_hasta': reserva.fecha_fin,
         'hora_desde': reserva.hora_ingreso,
@@ -5793,7 +5820,7 @@ def imprimir_caratula_contrato(request, contrato_id):
         ),
         'cliente_nombre': _nombre_cliente_papel(contrato.inquilino),
         'cl': cl,
-        'depto_asegurado': cl.get('depto_asegurado', False),
+        'marca_depto': cl.get('marca_depto') or '',
         'fecha_desde': contrato.fecha_inicio,
         'fecha_hasta': contrato.fecha_fin,
         'hora_desde': None,

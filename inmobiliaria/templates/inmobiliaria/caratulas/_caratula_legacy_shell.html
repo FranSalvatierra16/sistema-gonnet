@@ -2,8 +2,10 @@
 <div class="caratula-legacy-wrap">
     <div class="caratula-legacy-title-row">
         <div class="caratula-legacy-title">Consulta de Carátulas</div>
-        {% if cl.depto_asegurado %}
-        <div class="caratula-meta-asegurado caratula-meta-asegurado--hero" title="Departamento asegurado en el período de la operación">A</div>
+        {% if cl.marca_depto == 'T' %}
+        <div class="caratula-meta-asegurado caratula-meta-asegurado--hero" title="Tomado (asegurado)">T</div>
+        {% elif cl.marca_depto == 'A' %}
+        <div class="caratula-meta-asegurado caratula-meta-asegurado--hero" title="Autorizado (precio de toma)">A</div>
         {% endif %}
     </div>
     <div class="caratula-legacy-sub">General — {{ cl.tipo_operacion_str }}</div>
@@ -22,8 +24,10 @@
             </div>
         </div>
         <div class="caratula-legacy-meta">
-            {% if cl.depto_asegurado %}
-            <div class="caratula-meta-asegurado" title="Departamento asegurado en el período de la operación">A</div>
+            {% if cl.marca_depto == 'T' %}
+            <div class="caratula-meta-asegurado" title="Tomado (asegurado)">T</div>
+            {% elif cl.marca_depto == 'A' %}
+            <div class="caratula-meta-asegurado" title="Autorizado (precio de toma)">A</div>
             {% endif %}
             <div><strong>NUMERO ORIGINAL</strong> <span class="caratula-meta-valor">{{ cl.numero_original }}</span></div>
             <div class="caratula-meta-numero">
