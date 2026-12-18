@@ -27086,23 +27086,30 @@ def editar_disponibilidad(request, disponibilidad_id):
             disponibilidad.fecha_inicio = nueva_fecha_inicio
             disponibilidad.fecha_fin = nueva_fecha_fin
             
-            # Actualizar campos de asegurado
-            disponibilidad.asegurado = request.POST.get('asegurado', 'false').lower() == 'true'
-            
-            if disponibilidad.asegurado:
-                monto_asegurado = request.POST.get('monto_asegurado', '').strip()
-                if monto_asegurado:
-                    # Acepta 3400000.00 o formato AR 3.400.000,00 (el template localiza el data-*).
-                    disponibilidad.monto_asegurado = parse_decimal_monto(monto_asegurado)
-                else:
-                    disponibilidad.monto_asegurado = None
-                    
-                disponibilidad.moneda_asegurado = request.POST.get('moneda_asegurado', 'ARS')
+            # Actualizar campos de asegurado.
+            # Si hay monto > 0, marcar asegurado aunque el checkbox no venga tildado.
+            asegurado_flag = (request.POST.get('asegurado', 'false') or '').strip().lower() in (
+                'true', '1', 'on', 'yes',
+            )
+            monto_raw = (request.POST.get('monto_asegurado') or '').strip()
+            monto_val = parse_decimal_monto(monto_raw) if monto_raw else Decimal('0')
+            if monto_val < 0:
+                monto_val = Decimal('0')
+            if monto_val > 0:
+                asegurado_flag = True
+
+            disponibilidad.asegurado = asegurado_flag
+            if asegurado_flag:
+                disponibilidad.monto_asegurado = (
+                    monto_val.quantize(Decimal('0.01')) if monto_val > 0 else None
+                )
+                disponibilidad.moneda_asegurado = (
+                    (request.POST.get('moneda_asegurado') or 'ARS').strip() or 'ARS'
+                )
             else:
-                # Si no está asegurado, limpiar los campos
                 disponibilidad.monto_asegurado = None
                 disponibilidad.moneda_asegurado = None
-            
+
             disponibilidad.save()
 
             # Actualizar historial automáticamente para que refleje el cambio sin pulsar "Reconstruir historial"

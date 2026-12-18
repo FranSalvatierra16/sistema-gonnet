@@ -1714,7 +1714,9 @@
                             </div>
                             <div class="col-md-6">
                                 <label for="edit_monto_asegurado" class="form-label">Monto</label>
-                                <input type="number" step="0.01" class="form-control" id="edit_monto_asegurado" name="monto_asegurado" placeholder="0.00">
+                                <input type="text" class="form-control" id="edit_monto_asegurado" name="monto_asegurado"
+                                       inputmode="decimal" autocomplete="off" placeholder="Ej: 3.400.000">
+                                <small class="text-muted">Si cargás un monto, se marca solo como asegurado.</small>
                             </div>
                             <div class="col-md-6">
                                 <label for="edit_moneda_asegurado" class="form-label">Moneda</label>
@@ -2574,8 +2576,16 @@ document.addEventListener('DOMContentLoaded', function() {
         document.getElementById('edit_fecha_inicio').value = fechaInicio;
         document.getElementById('edit_fecha_fin').value = fechaFin;
         document.getElementById('edit_asegurado').checked = asegurado;
-        document.getElementById('edit_monto_asegurado').value = montoAsegurado;
-        document.getElementById('edit_moneda_asegurado').value = monedaAsegurado;
+        var montoInp = document.getElementById('edit_monto_asegurado');
+        if (montoInp) {
+            var mRaw = String(montoAsegurado || '').trim();
+            if (mRaw && typeof window.formatMontoARTyping === 'function') {
+                montoInp.value = window.formatMontoARTyping(mRaw.replace('.', ','));
+            } else {
+                montoInp.value = mRaw;
+            }
+        }
+        document.getElementById('edit_moneda_asegurado').value = monedaAsegurado || 'ARS';
         
         // Limpiar información anterior
         document.getElementById('info-restricciones').style.display = 'none';
@@ -2663,9 +2673,14 @@ document.addEventListener('DOMContentLoaded', function() {
     function guardarEdicionDisponibilidad(disponibilidadId) {
         const fechaInicio = document.getElementById('edit_fecha_inicio').value;
         const fechaFin = document.getElementById('edit_fecha_fin').value;
-        const asegurado = document.getElementById('edit_asegurado').checked;
-        const montoAsegurado = document.getElementById('edit_monto_asegurado').value;
+        const montoAsegurado = (document.getElementById('edit_monto_asegurado').value || '').trim();
         const monedaAsegurado = document.getElementById('edit_moneda_asegurado').value;
+        // Monto cargado ⇒ asegurado, aunque no hayan tildado el checkbox.
+        let asegurado = document.getElementById('edit_asegurado').checked;
+        if (montoAsegurado && /[1-9]/.test(montoAsegurado.replace(/[^\d]/g, ''))) {
+            asegurado = true;
+            document.getElementById('edit_asegurado').checked = true;
+        }
         
         if (!fechaInicio || !fechaFin) {
             alert('❌ Por favor completa ambas fechas');
@@ -2687,7 +2702,7 @@ document.addEventListener('DOMContentLoaded', function() {
         formData.append('csrfmiddlewaretoken', document.querySelector('[name=csrfmiddlewaretoken]').value);
         formData.append('fecha_inicio', fechaInicio);
         formData.append('fecha_fin', fechaFin);
-        formData.append('asegurado', asegurado);
+        formData.append('asegurado', asegurado ? 'true' : 'false');
         formData.append('monto_asegurado', montoAsegurado);
         formData.append('moneda_asegurado', monedaAsegurado);
         
