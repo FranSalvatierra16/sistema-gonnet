@@ -1,6 +1,6 @@
 {% extends 'inmobiliaria/base.html' %}
 {% load bootstrap4 %}
-{% load custom_filters %}
+{% load custom_filters l10n %}
 {% load static %}
 
 {% block content %}
@@ -462,7 +462,7 @@
                                                                                 data-fecha-inicio="{{ disponibilidad.fecha_inicio|date:'Y-m-d' }}"
                                                                                 data-fecha-fin="{{ disponibilidad.fecha_fin|date:'Y-m-d' }}"
                                                                                 data-asegurado="{{ disponibilidad.asegurado|yesno:'true,false' }}"
-                                                                                data-monto-asegurado="{{ disponibilidad.monto_asegurado|default:'' }}"
+                                                                                data-monto-asegurado="{% if disponibilidad.monto_asegurado != None %}{{ disponibilidad.monto_asegurado|unlocalize }}{% endif %}"
                                                                                 data-moneda-asegurado="{{ disponibilidad.moneda_asegurado|default:'ARS' }}"
                                                                                 title="Editar disponibilidad">
                                                                             <i class="fas fa-edit"></i> Editar

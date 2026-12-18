@@ -23354,9 +23354,9 @@ def _importe_decimal_concepto_recibo(raw):
 
 def _fecha_hora_recibo_operacion(movimiento=None, recibo_obj=None):
     """
-    Fecha/hora del recibo.
-    Si el movimiento tiene fecha_transferencia (como en caja / banco), esa es la fecha
-    que figura en el recibo; la hora sigue siendo la del cobro en caja.
+    Fecha/hora del encabezado del recibo: día y hora del cobro en caja
+    (movimiento.fecha / emisión), no la fecha de transferencia bancaria.
+    La fecha de transferencia sigue figurando solo en FORMA DE PAGO.
     """
     dt = None
     if movimiento and getattr(movimiento, 'fecha', None):
@@ -23368,9 +23368,6 @@ def _fecha_hora_recibo_operacion(movimiento=None, recibo_obj=None):
     if timezone.is_aware(dt):
         dt = timezone.localtime(dt)
 
-    ft = getattr(movimiento, 'fecha_transferencia', None) if movimiento else None
-    if ft is not None:
-        return ft.strftime('%d/%m/%Y'), dt.strftime('%H:%M')
     return dt.strftime('%d/%m/%Y'), dt.strftime('%H:%M')
 
 
@@ -23544,10 +23541,7 @@ def _lineas_pagos_recibo_desde_movimiento(movimiento, recibo_obj=None, sucursal=
     fecha_mov = ''
     if movimiento:
         try:
-            ft = getattr(movimiento, 'fecha_transferencia', None)
-            if ft is not None:
-                fecha_mov = ft.strftime('%d/%m/%Y')
-            elif getattr(movimiento, 'fecha', None):
+            if getattr(movimiento, 'fecha', None):
                 fm = movimiento.fecha
                 if timezone.is_aware(fm):
                     fm = timezone.localtime(fm)
@@ -27096,7 +27090,8 @@ def editar_disponibilidad(request, disponibilidad_id):
             if disponibilidad.asegurado:
                 monto_asegurado = request.POST.get('monto_asegurado', '').strip()
                 if monto_asegurado:
-                    disponibilidad.monto_asegurado = Decimal(monto_asegurado)
+                    # Acepta 3400000.00 o formato AR 3.400.000,00 (el template localiza el data-*).
+                    disponibilidad.monto_asegurado = parse_decimal_monto(monto_asegurado)
                 else:
                     disponibilidad.monto_asegurado = None
                     
