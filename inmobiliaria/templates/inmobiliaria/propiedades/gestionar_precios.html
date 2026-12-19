@@ -141,7 +141,7 @@
     <button type="submit" class="btn btn-primary" style="display: none;">Guardar Precios</button>
     <div class="alert alert-info mt-3">
         <i class="fas fa-info-circle me-2"></i>
-        Los precios se guardan automáticamente cuando escribes. No es necesario hacer clic en "Guardar".
+        Los precios se guardan automáticamente cuando escribís. Precio por día y precio por quincena se cargan por separado, a mano. No es necesario hacer clic en "Guardar".
     </div>
 </form>
 
@@ -234,43 +234,8 @@ document.addEventListener('DOMContentLoaded', function() {
     
     console.log(`✅ Formateo automático aplicado a ${camposPrecios.length} campos`);
     
-    // Mapeo de tipos de precio a cantidad de días
-    const diasPorTipo = {
-        'QUINCENA_1_DICIEMBRE': 16,
-        'QUINCENA_2_DICIEMBRE': 16,
-        'QUINCENA_1_ENERO': 16,
-        'QUINCENA_2_ENERO': 16,
-        'QUINCENA_1_FEBRERO': 15,
-        'QUINCENA_2_FEBRERO': 15,
-        'QUINCENA_1_MARZO': 16,
-        'QUINCENA_2_MARZO': 16,
-        'FINDE_LARGO': 5,
-        'SEMANA_SANTA': 5,
-        'CARNAVALES': 5,
-        'TEMPORADA_BAJA': 15,
-        'VACACIONES_INVIERNO': 15,
-        'ESTUDIANTE': 1
-    };
-    
     // Tipos que NO deben tener "Precio por Quincena"
     const tiposSinQuincena = ['FINDE_LARGO', 'SEMANA_SANTA', 'CARNAVALES'];
-    
-    // Función para calcular precio total (asegurando número limpio)
-    function calcularPrecioTotal(precioPorDia, tipoPrecio, ajuste) {
-        // ✅ ASEGURAR que sea un número limpio
-        const precioLimpio = typeof precioPorDia === 'string' ? parseFloat(desformatearNumero(precioPorDia)) : precioPorDia;
-        const ajusteLimpio = typeof ajuste === 'string' ? parseFloat(desformatearNumero(ajuste)) : ajuste;
-        
-        const dias = diasPorTipo[tipoPrecio] || 1;
-        let precioTotal = (precioLimpio || 0) * dias;
-        
-        // Aplicar ajuste porcentual si existe
-        if (ajusteLimpio && ajusteLimpio != 0) {
-            precioTotal *= (1 - ajusteLimpio / 100);
-        }
-        
-        return Math.round(precioTotal * 100) / 100; // Redondear a 2 decimales
-    }
     
     // Obtener todas las filas de la tabla
     const filas = document.querySelectorAll('tbody tr');
@@ -334,53 +299,8 @@ document.addEventListener('DOMContentLoaded', function() {
         // Cuando cambia el tipo_precio → actualizar el campo
         selectTipo.addEventListener('change', function() {
             actualizarCampoPrecioTotal();
-            // Recalcular precio total si hay precio por día
-            if (inputPorDia.value) {
-                const tipoPrecio = selectTipo.value;
-                if (!tiposSinQuincena.includes(tipoPrecio)) {
-                    const precioPorDia = parseFloat(desformatearNumero(inputPorDia.value)) || 0;
-                    const ajuste = inputAjuste ? (parseFloat(desformatearNumero(inputAjuste.value)) || 0) : 0;
-                    const precioTotalCalculado = calcularPrecioTotal(precioPorDia, tipoPrecio, ajuste);
-                    inputTotal.value = formatearNumero(precioTotalCalculado.toString());
-                }
-            }
         });
-        
-        // ✅ CALCULAR AUTOMÁTICAMENTE la quincena cuando se ingresa el precio por día
-        inputPorDia.addEventListener('input', function() {
-            const tipoPrecio = selectTipo.value;
-            
-            // Solo calcular si no es un tipo sin quincena
-            if (!tiposSinQuincena.includes(tipoPrecio)) {
-                const precioPorDia = parseFloat(desformatearNumero(this.value)) || 0;
-                const ajuste = inputAjuste ? (parseFloat(desformatearNumero(inputAjuste.value)) || 0) : 0;
-                
-                if (precioPorDia > 0) {
-                    const precioTotalCalculado = calcularPrecioTotal(precioPorDia, tipoPrecio, ajuste);
-                    inputTotal.value = formatearNumero(precioTotalCalculado.toString());
-                    console.log(`💰 Calculado automáticamente: ${precioPorDia} × ${diasPorTipo[tipoPrecio] || 1} = ${precioTotalCalculado}`);
-                } else {
-                    // Si el precio por día es 0 o vacío, limpiar el precio total
-                    inputTotal.value = '';
-                }
-            }
-        });
-        
-        // También recalcular cuando cambia el ajuste porcentual
-        if (inputAjuste) {
-            inputAjuste.addEventListener('input', function() {
-                const tipoPrecio = selectTipo.value;
-                if (!tiposSinQuincena.includes(tipoPrecio) && inputPorDia.value) {
-                    const precioPorDia = parseFloat(desformatearNumero(inputPorDia.value)) || 0;
-                    const ajuste = parseFloat(desformatearNumero(this.value)) || 0;
-                    
-                    if (precioPorDia > 0) {
-                        const precioTotalCalculado = calcularPrecioTotal(precioPorDia, tipoPrecio, ajuste);
-                        inputTotal.value = formatearNumero(precioTotalCalculado.toString());
-                    }
-                }
-            });
-        }
+        // Precio por día, quincena y ajuste se cargan a mano: no recalcular uno desde el otro.
         
         // Función para guardar automáticamente un precio individual
         let saveTimeout;
