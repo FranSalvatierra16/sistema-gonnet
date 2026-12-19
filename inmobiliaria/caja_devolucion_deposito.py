@@ -496,6 +496,22 @@ def queryset_reservas_con_operacion(qs):
     return qs.filter(tiene_recibo_con_monto).distinct()
 
 
+def queryset_reservas_caratulas(qs):
+    """
+    Consulta de carátulas: recibo con monto, o reserva pagada/confirmada
+    aunque el cobro no haya quedado vinculado a un recibo.
+    Siguen afuera las de solo calendario (en espera / confirmada no pagada).
+    """
+    from inmobiliaria.models import Recibo
+
+    tiene_recibo_con_monto = Exists(
+        Recibo.objects.filter(reserva_id=OuterRef('pk'), monto_este_pago__gt=Decimal('0.01'))
+    )
+    return qs.filter(
+        Q(tiene_recibo_con_monto) | Q(estado__in=['pagada', 'confirmada'])
+    ).distinct()
+
+
 def queryset_reservas_listado_operaciones(qs):
     """
     Listado de operaciones: solo con cobro real (recibo con monto).
@@ -791,6 +807,17 @@ def sincronizar_senia_reserva_desde_movimientos(reserva, *, persistir: bool = Tr
         total_mov += monto_senia_en_movimiento(mov, reserva_id=rid)
     total_rec = _total_cobrado_desde_recibos_reserva(reserva)
     total = max(total_mov, total_rec).quantize(Decimal('0.01'))
+
+    estado_guardado = (reserva.estado or '').strip()
+    senia_guardada = Decimal(str(reserva.senia or 0))
+    # Pagada/confirmada sin recibo ni movimiento vinculado: conservar seña y estado.
+    # Si se pisa con 0, la carátula deja de figurar y la operación vuelve a «sin pagar».
+    if (
+        total <= Decimal('0.01')
+        and senia_guardada > Decimal('0.01')
+        and estado_guardado in ('pagada', 'confirmada')
+    ):
+        return senia_guardada.quantize(Decimal('0.01'))
 
     precio = Decimal(str(reserva.precio_total or 0))
 

@@ -4405,14 +4405,34 @@ def lista_caratulas(request):
 
     from inmobiliaria.caja_devolucion_deposito import (
         queryset_contratos_con_operacion,
-        queryset_reservas_con_operacion,
+        queryset_reservas_caratulas,
     )
 
-    reservas = queryset_reservas_con_operacion(
+    operacion_num = None
+    if operacion:
+        solo_num = re.sub(r'[^0-9]', '', operacion)
+        if solo_num:
+            try:
+                operacion_num = int(solo_num.lstrip('0') or '0')
+            except (TypeError, ValueError):
+                operacion_num = None
+
+    reservas_base = (
         Reserva.objects.filter(sucursal=sucursal)
         .select_related('cliente', 'propiedad', 'propiedad__propietario', 'vendedor')
         .order_by('-fecha_creacion', '-id')
     )
+    # Por N° de operación se muestra la reserva aunque no tenga recibo
+    # (pagada sin cobro vinculado, en espera o eliminada).
+    if operacion:
+        reservas = reservas_base
+    else:
+        reservas = queryset_reservas_caratulas(reservas_base)
+        if q.isdigit():
+            try:
+                reservas = (reservas | reservas_base.filter(pk=int(q))).distinct()
+            except (TypeError, ValueError):
+                pass
 
     if tipo_filtro == 'invierno':
         reservas = reservas.none()
@@ -4423,14 +4443,7 @@ def lista_caratulas(request):
     elif tipo_filtro == 'dia':
         reservas = reservas.exclude(propiedad__tipo_cliente='ESTUDIANTE')
 
-    operacion_num = None
     if operacion:
-        solo_num = re.sub(r'[^0-9]', '', operacion)
-        if solo_num:
-            try:
-                operacion_num = int(solo_num.lstrip('0') or '0')
-            except (TypeError, ValueError):
-                operacion_num = None
         reservas = reservas.filter(id=operacion_num) if operacion_num is not None else reservas.none()
 
     hay_busqueda = bool(q) or bool(operacion) or bool(propiedad_id)
